@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # Formatting (120 columns, as in the veya monorepo), analysis and every
+  # test except goldens.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Check formatting
+        run: dart format -l 120 --output=none --set-exit-if-changed lib test example
+
+      - name: Analyze
+        run: flutter analyze
+
+      # hottest (pub.dev/packages/hottest) runs the suite in warm workers
+      # with cached kernels.
+      - name: Install hottest
+        run: dart pub global activate hottest 0.2.0
+
+      # A fresh key per run (cache entries can't be overwritten), restored by
+      # prefix; only main saves, so pull requests reuse main's kernels.
+      - name: Restore hottest cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/hottest
+          key: hottest-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}-${{ github.run_id }}
+          restore-keys: |
+            hottest-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}-
+            hottest-${{ runner.os }}-
+
+      # Golden baselines are generated on macOS (dart_test.yaml), so they run
+      # in the job below. hottest replays a failed test and keeps the run
+      # green when it passes on retry, marking it flaky: fail on that, so the
+      # gate stays as strict as flutter test.
+      - name: Test (without goldens)
+        run: |
+          set -o pipefail
+          dart pub global run hottest --exclude-tags golden 2>&1 | tee "$RUNNER_TEMP/hottest.log"
+          if grep -qi flaky "$RUNNER_TEMP/hottest.log"; then
+            echo "::error::hottest marked a test as flaky (passed only on a retry)"
+            exit 1
+          fi
+
+      - name: Save hottest cache
+        if: always() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/hottest
+          key: hottest-${{ runner.os }}-${{ hashFiles('pubspec.yaml') }}-${{ github.run_id }}
+
+  # The golden baselines were written on macOS: glyph and anti-aliasing
+  # rasterization differ on Linux.
+  goldens:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Golden tests
+        run: flutter test --tags golden
+
+      - name: Upload golden failures
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: golden-failures
+          path: test/**/failures/
+          if-no-files-found: ignore
