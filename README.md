@@ -7,6 +7,11 @@ iOS-Photos-style pinch-to-zoom grid for Flutter. Pinch with two fingers and
 every cell morphs continuously between column counts — the photo under the
 fingers stays under them — then the grid springs onto the nearest density.
 
+![Pinch morph demo](doc/pinch_morph_demo.gif)
+
+The example app: a pinch from 5 columns to 3 and on to 1, then one pinch back
+to 5. The white circles mark the fingers.
+
 ## Features
 
 - **Focal-point preservation** — the pinched photo tracks the fingers through
