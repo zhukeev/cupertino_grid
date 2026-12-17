@@ -1,6 +1,29 @@
 import 'package:flutter/foundation.dart' show immutable;
 import 'package:flutter/physics.dart' show SpringDescription;
 
+/// Which screen point the pinch band scales about while the fingers are down
+/// — see [PinchMorphStyle.bandAnchor].
+enum PinchBandAnchor {
+  /// Bezel pin / centre scale: a photo resting on one bezel hugs it, every
+  /// other photo rides a scale about the screen's horizontal centre, so both
+  /// bezels clip equally at every level. An off-centre photo slides away from
+  /// the fingers mid-gesture and the release glides the grid onto its landing
+  /// column.
+  centerScale,
+
+  /// The band scales about the one screen point that carries the pinched
+  /// photo's column from the stop behind it to its landing column on the stop
+  /// ahead: the photo stays under the fingers and a release exactly on a stop
+  /// needs no sideways glide. Photos that land on their own bezel or on the
+  /// centre column move exactly as under [centerScale]; the others clip the
+  /// two bezels unequally mid-gesture.
+  ///
+  /// Needs the keep-position landing ([CupertinoGrid.centerFocalOnCommit]) —
+  /// without it the landing column is unrelated to where the photo started
+  /// and the band falls back to [centerScale].
+  focalColumn,
+}
+
 /// Tunable feel of a [CupertinoGrid] pinch — every knob defaults to the
 /// value tuned against iOS Photos reference footage.
 ///
@@ -10,8 +33,9 @@ import 'package:flutter/physics.dart' show SpringDescription;
 ///
 /// - Reflow/crossfade: [reflowWindow], [crossfadeEase], [coverageBlendSpan],
 ///   [rubberBand] — how the lattice slides and photos swap mid-gesture.
+/// - Band anchor: [bandAnchor] — which screen point the lattice scales about.
 /// - Release: [settleSpring], [commitThreshold], [flickVelocity],
-///   [flickStaleDuration] — how the settle lands and how flicks commit.
+///   [flickStaleDuration], [releaseProjection] — how the settle lands and how flicks commit.
 /// - Edge squeezes: [minEdgeSqueeze], [edgeSqueezeGain], [edgeRefractory] —
 ///   the rubber-band a pinch at the densest stop gets.
 /// - Overlay dressing: [pillExtent], [pillGap], [stickyImageBytes].
@@ -29,10 +53,12 @@ final class PinchMorphStyle {
     this.coverageBlendSpan = 0.45,
     this.levelSmoothing = 0.03,
     this.rubberBand = 1.0,
+    this.bandAnchor = PinchBandAnchor.centerScale,
     this.settleSpring = const SpringDescription(mass: 1, stiffness: 400, damping: 40),
     this.commitThreshold = 0.18,
     this.flickVelocity = 2.0,
     this.flickStaleDuration = const Duration(microseconds: 90000),
+    this.releaseProjection = const Duration(milliseconds: 150),
     this.minEdgeSqueeze = 0.94,
     this.edgeSqueezeGain = 0.12,
     this.edgeRefractory = const Duration(milliseconds: 600),
@@ -87,6 +113,12 @@ final class PinchMorphStyle {
   /// rubber-band peek.
   final double rubberBand;
 
+  /// Which screen point the band scales about while the fingers are down.
+  /// The default, [PinchBandAnchor.centerScale], is the motion confirmed
+  /// against iOS Photos recordings; [PinchBandAnchor.focalColumn] keeps the
+  /// pinched photo under the fingers instead (keep-position landing only).
+  final PinchBandAnchor bandAnchor;
+
   /// Release spring — critically damped at the default (ratio 1, i.e.
   /// `damping = 2·√(mass·stiffness)`), settling in ~300 ms without bounce.
   final SpringDescription settleSpring;
@@ -103,6 +135,12 @@ final class PinchMorphStyle {
   /// A level sample older than this reads as fingers-held-still — the
   /// release commit then ignores the stale flick estimate.
   final Duration flickStaleDuration;
+
+  /// How far ahead a slow release looks: the level at lift-off carried on
+  /// by its velocity for this long picks the stop to land on (fingers
+  /// still moving on land where they were heading). [Duration.zero]
+  /// lands every slow release on the nearer stop.
+  final Duration releaseProjection;
 
   /// Minimum scale an edge pinch can squeeze to at the densest stop —
   /// `0.94` is a gentle 6% rubber-band.

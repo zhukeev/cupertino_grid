@@ -56,7 +56,8 @@ abstract interface class TileMorphEffect {
   /// crossing) — implementations should be neutral at both endpoints.
   /// [focal] is the pinch focal point in tile-local UV (0..1). [opacity]
   /// is the tile's emitted opacity, consumed however the effect chooses
-  /// (alpha, dissolve threshold, …).
+  /// (alpha, dissolve threshold, …). Never 0: a tile whose opacity rounds
+  /// to zero alpha is not painted at all.
   void paint(
     ui.Canvas canvas, {
     required ui.Image image,
