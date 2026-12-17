@@ -205,7 +205,7 @@ void main() {
     // Hold the pointer just above the bottom edge.
     grid.updateSelectionDrag(const Offset(195, 770));
     final before = scroll.offset;
-    // Edge scroll ticks on a 16 ms timer — pump a second of wall time.
+    // Edge scroll steps once per frame — pump a second of frames.
     for (var i = 0; i < 40; i++) {
       await tester.pump(const Duration(milliseconds: 25));
     }
@@ -216,6 +216,33 @@ void main() {
       await tester.pump(const Duration(milliseconds: 25));
     }
     expect(scroll.offset, closeTo(parked, 0.5));
+  });
+
+  testWidgets('edge auto-scroll is one programmatic session with a single settle report', (tester) async {
+    // Each per-frame jump is its own scroll start/end pair; reporting each
+    // as a "settle" fired onScrollSettled ~60×/s while the finger held at
+    // the edge. The run must read as one session, closed when it stops.
+    final settled = <(int, int)>[];
+    final (scroll, grid) = await pump(
+      tester,
+      count: 300,
+      reverse: false,
+      onScrollSettled: (anchor, direction) => settled.add((anchor, direction)),
+    );
+    final anchor = tester.getRect(find.text('i0').first);
+    grid.beginSelectionDrag(0, anchor.center);
+    grid.updateSelectionDrag(const Offset(195, 770));
+    final before = scroll.offset;
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(scroll.offset, greaterThan(before + 10));
+    expect(settled, isEmpty, reason: 'settle reported mid auto-scroll');
+    expect(grid.scrollDriver, GridScrollDriver.programmatic);
+    grid.endSelectionDrag();
+    await tester.pump();
+    expect(settled, hasLength(1));
+    expect(grid.scrollDriver, GridScrollDriver.idle);
   });
 
   testWidgets('scroll driver classifies drag → ballistic → idle with a settle report', (tester) async {

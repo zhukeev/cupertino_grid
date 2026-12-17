@@ -299,7 +299,9 @@ ships a runtime-shader content morph (focal warp + pixel-granular dissolve).
 `TileMorphEffect.callbacks` adapts any paint functions, so effect packages
 need not depend on `cupertino_grid` — a plain crossfade is a dozen lines.
 Effects only apply to tiles painted via `overlayImageFor`; widget-painted
-tiles keep the plain path. Note: runtime shaders don't execute under
+tiles keep the plain path. The default (`null`) is the plain crossfade iOS
+Photos itself uses, and the cheapest path: a flow-based effect adds
+per-pair isolate work and shader passes on top of it. Note: runtime shaders don't execute under
 `flutter test`'s rasterizer — evaluate them on a simulator or device.
 
 ## The engine without the widget: PinchMorph

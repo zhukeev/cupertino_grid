@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:cupertino_grid/cupertino_grid.dart';
 
-void main() => runApp(const DemoApp());
+void main() {
+  runApp(const DemoApp());
+}
 
 /// Demo app shell — dark theme around [DemoGrid].
 class DemoApp extends StatelessWidget {
@@ -32,6 +34,11 @@ class DemoGrid extends StatelessWidget {
       itemCount: _itemCount,
       reverse: true,
       columnCounts: const [1, 3, 5, 16],
+      // The pinched photo keeps its screen column through the re-chunk.
+      centerFocalOnCommit: true,
+      // The pinched photo stays under the fingers mid-gesture too, not only
+      // after release.
+      style: const PinchMorphStyle(bandAnchor: PinchBandAnchor.focalColumn),
       itemKey: (index) => index,
       itemBuilder: (context, index, targetSize) => DemoTile(index: index),
       sectionLabelFor: (index) {

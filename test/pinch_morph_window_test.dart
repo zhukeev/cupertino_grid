@@ -151,31 +151,33 @@ void main() {
     // row window (the emitter resolves items linearly, so wrapped
     // column offsets reach neighbouring rows' items — the rectangle is
     // measured on the SLOT's destination coordinates, not the item's).
-    // Zoom-out keeps an extra escape: slots whose departing photo wasn't
-    // on the start screen slide in as new territory and may materialise
-    // their arriving copy regardless of the window.
+    // Zoom-out keeps an extra escape: slots off the departing stop's own
+    // screen rectangle (wrapped helical columns, rows past its rest
+    // window) were never on screen — new territory that may materialise
+    // its arriving copy regardless of the window. The test is on the
+    // slot: a wrapped slot's photo was visible, at its real slot.
     final destFocalRow = dest.rowOf(fi);
     final destFocalColumn = dest.columnOf(fi, count);
     final windowTop = dest.rowAtY(m.restScrolls[zoomIn ? lower : lower + 1], origin);
     final windowBottom = dest.rowAtY(m.restScrolls[zoomIn ? lower : lower + 1] + size.height, origin);
-    final startStop = m.stops[start];
-    final startFocalRow = startStop.rowOf(fi);
-    final startFocalTop = startStop.rowTop(startFocalRow, origin) - scroll;
-    final startVisibleTop = startFocalRow - (startFocalTop / startStop.rowStride).ceil();
-    final startVisibleBottom = startFocalRow + ((size.height - startFocalTop) / startStop.rowStride).floor();
-    bool wasOnStartScreen(int index) =>
-        index >= 0 && startStop.rowOf(index) >= startVisibleTop && startStop.rowOf(index) <= startVisibleBottom;
     final departFocalColumn = depart.columnOf(fi, count);
     final departFocalRow = depart.rowOf(fi);
     int departingItem(int columnOffset, int rowOffset) =>
         depart.itemAt((departFocalRow + rowOffset) * depart.columns + departFocalColumn + columnOffset, count);
+    final departTop = depart.rowAtY(m.restScrolls[zoomIn ? lower + 1 : lower], origin);
+    final departBottom = depart.rowAtY(m.restScrolls[zoomIn ? lower + 1 : lower] + size.height, origin);
+    bool onDepartScreen(int columnOffset, int rowOffset) =>
+        (departFocalColumn + columnOffset) >= 0 &&
+        (departFocalColumn + columnOffset) < depart.columns &&
+        (departFocalRow + rowOffset) >= departTop &&
+        (departFocalRow + rowOffset) <= departBottom;
     bool offNext(int columnOffset, int rowOffset) {
       final inRect =
           (destFocalColumn + columnOffset) >= 0 &&
           (destFocalColumn + columnOffset) < dest.columns &&
           (destFocalRow + rowOffset) >= windowTop &&
           (destFocalRow + rowOffset) <= windowBottom;
-      return !inRect && (zoomIn || wasOnStartScreen(departingItem(columnOffset, rowOffset)));
+      return !inRect && (zoomIn || onDepartScreen(columnOffset, rowOffset));
     }
 
     // Sweep essentially the whole traverse: only the boundary bands
@@ -205,7 +207,11 @@ void main() {
       expect(e.value.length, 1, reason: 'off-next slot $e.key swapped photos to ${e.value} (departing item $expected)');
       expect(e.value.single, expected, reason: 'off-next slot $e.key does not show the departing photo');
     }
-    expect(exercised, greaterThan(0), reason: 'no off-next slots emitted during the sweep');
+    // Zoom-out mid-list: the destination screen covers every slot of the
+    // departing screen, so no slot is held — only zoom-in must exercise
+    // the hold (the zoom-out hold at the list edges is covered by
+    // pinch_morph_next_viewport_test).
+    if (zoomIn) expect(exercised, greaterThan(0), reason: 'no off-next slots emitted during the sweep');
     expect(
       itemsPerOnNextSlot.values.any((items) => items.length > 1),
       isTrue,

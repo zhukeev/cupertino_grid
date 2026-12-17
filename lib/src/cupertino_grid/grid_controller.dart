@@ -50,9 +50,10 @@ final class CupertinoGridController {
   /// auto-scrolling, in logical pixels.
   final double edgeScrollBand;
 
-  /// Peak auto-scroll speed in logical px per ~16 ms tick — eases from
-  /// zero as the pointer approaches the edge so selection stays
-  /// controllable.
+  /// Peak auto-scroll speed in logical px per 16 ms of elapsed time —
+  /// eases from zero as the pointer approaches the edge so selection stays
+  /// controllable. The scroll steps once per vsync frame scaled by the
+  /// real frame gap, so the speed is the same at 60 and 120 Hz.
   final double edgeScrollMaxSpeed;
 
   /// Item indices the live selection drag covers — a contiguous SLOT
@@ -68,7 +69,11 @@ final class CupertinoGridController {
   Set<int> _dragBase = const {};
   Offset? _lastDragGlobal;
   double _edgeScrollVelocity = 0;
-  Timer? _edgeScrollTimer;
+
+  /// Pending vsync tick of the edge auto-scroll, and the previous tick's
+  /// frame stamp (null on the first tick of a run).
+  int? _edgeScrollFrame;
+  Duration? _edgeScrollStamp;
 
   /// Landing verification bookkeeping — a clamped jump near the list end
   /// can land short while `maxScrollExtent` still describes the
@@ -312,32 +317,60 @@ final class CupertinoGridController {
     velocity == 0 ? _endEdgeScroll() : _startEdgeScroll();
   }
 
+  /// Runs the auto-scroll on vsync frame callbacks rather than a wall
+  /// timer: a 16 ms `Timer` beats against a 120 Hz display (uneven steps)
+  /// and keeps firing between frames. Each tick advances by the velocity
+  /// scaled to the real frame gap.
   void _startEdgeScroll() {
-    _edgeScrollTimer ??= Timer.periodic(const Duration(milliseconds: 16), (_) {
-      final state = _state;
-      final controller = state?._scrollController;
-      final velocity = _edgeScrollVelocity;
-      if (state == null || controller == null || !controller.hasClients || velocity == 0) {
-        _endEdgeScroll();
-        return;
-      }
-      final position = controller.position;
-      final next = (controller.offset + velocity).clamp(position.minScrollExtent, position.maxScrollExtent);
-      if (next == controller.offset) {
-        _endEdgeScroll();
-        return;
-      }
-      controller.jumpTo(next);
-      // Rows moved under the stationary finger — re-extend the range.
-      final global = _lastDragGlobal;
-      if (global != null) _extendDragTo(global);
-    });
+    if (_edgeScrollFrame != null) return;
+    _edgeScrollStamp = null;
+    _state?._edgeScrolling = true;
+    _edgeScrollFrame = SchedulerBinding.instance.scheduleFrameCallback(_edgeScrollTick);
+  }
+
+  void _edgeScrollTick(Duration stamp) {
+    _edgeScrollFrame = null;
+    final state = _state;
+    final controller = state?._scrollController;
+    final velocity = _edgeScrollVelocity;
+    if (state == null || controller == null || !controller.hasClients || velocity == 0) {
+      _endEdgeScroll();
+      return;
+    }
+    final last = _edgeScrollStamp;
+    _edgeScrollStamp = stamp;
+    // First tick of a run steps one nominal frame; a long stall (app
+    // paused, debugger) is capped so the list can't leap on resume.
+    final elapsed = last == null ? 16000 : (stamp - last).inMicroseconds.clamp(0, 50000);
+    final position = controller.position;
+    final next = (controller.offset + velocity * elapsed / 16000).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (next == controller.offset) {
+      _endEdgeScroll();
+      return;
+    }
+    controller.jumpTo(next);
+    // Rows moved under the stationary finger — re-extend the range.
+    final global = _lastDragGlobal;
+    if (global != null) _extendDragTo(global);
+    _edgeScrollFrame = SchedulerBinding.instance.scheduleFrameCallback(_edgeScrollTick);
   }
 
   void _endEdgeScroll() {
-    _edgeScrollTimer?.cancel();
-    _edgeScrollTimer = null;
+    final frame = _edgeScrollFrame;
+    if (frame != null) SchedulerBinding.instance.cancelFrameCallbackWithId(frame);
+    _edgeScrollFrame = null;
+    _edgeScrollStamp = null;
     _edgeScrollVelocity = 0;
+    // The whole auto-scroll run was one programmatic session — close it
+    // with a single settle report (each jump's own start/end was held).
+    final state = _state;
+    if (state != null && state._edgeScrolling) {
+      state._edgeScrolling = false;
+      if (state.mounted) state._endEdgeScrollSession();
+    }
   }
 
   /// Stops edge auto-scroll and disposes [selectedIndices]. Safe to call

@@ -1,10 +1,19 @@
 part of '../pinch_morph.dart';
 
+/// Width of the progress sliver at the interval's arriving edge where the
+/// arriving layer may paint outside the next screen (exact stop tiles).
+const double _boundaryBand = 0.03;
+
 /// Emits the classified tile layers and section pills for one morph frame.
 /// The per-frame constants (lattices, focal coords, fade position, rest
 /// windows) arrive via the constructor; [emit] walks the union of both
 /// lattices' visible slot windows once and returns the three paint layers
 /// plus the pill list.
+///
+/// The walk keeps the current slot's facts in private fields (set once per
+/// slot by [_emitSlot]) so the per-direction steps read them without any
+/// per-slot allocation — this is the package's hottest loop. The per-slot
+/// steps are `vm:prefer-inline`: as plain calls they measured ~10% slower.
 final class _TileEmitter {
   _TileEmitter({
     required this.larger,
@@ -30,9 +39,6 @@ final class _TileEmitter {
     required this.restScrolls,
     required this.lowerStop,
     required this.origin,
-    required this.pinchStartStop,
-    required this.startScroll,
-    required this.focalIndex,
     required this.isSectionStart,
   });
 
@@ -93,19 +99,38 @@ final class _TileEmitter {
   final int lowerStop;
   final double origin;
 
-  /// The stop the pinch began on and its scroll — a departing photo only
-  /// qualifies as a ghost while it was actually visible there; without it
-  /// the slot is new territory and must remap normally so stop boundaries
-  /// stay exact.
-  final MorphGridStop pinchStartStop;
-  final double startScroll;
-
-  /// The pinched item — the focal row every rest-screen window counts
-  /// its above/below row strides from.
-  final int focalIndex;
-
   /// Section-start predicate from `frame()` — pills ride these items.
   final bool Function(int index) isSectionStart;
+
+  // Output layers, in paint order, plus the pills.
+  final _underTiles = <MorphTile>[];
+  final _stableTiles = <MorphTile>[];
+  final _overTiles = <MorphTile>[];
+  final _pills = <MorphPill>[];
+
+  // Per-frame facts, set at the top of [emit].
+  int _windowTopSparser = 0;
+  int _windowBottomSparser = 0;
+  int _windowTopDenser = 0;
+  int _windowBottomDenser = 0;
+  bool _bottomRowsSlide = false;
+  int _denserLastRow = 0;
+  int _sparserTileSize = 0;
+  int _denserTileSize = 0;
+
+  // The current slot's facts, set by [_emitSlot] — see the comments there.
+  int _columnOffset = 0;
+  int _rowOffset = 0;
+  Rect _tile = Rect.zero;
+  int _sparserItem = 0;
+  int _denserItem = 0;
+  bool _hasSparser = false;
+  bool _hasDenser = false;
+  bool _sparserInRect = false;
+  bool _onNextScreen = false;
+  bool _arrivingVisible = false;
+  bool _arrivingPaints = false;
+  bool _rowSlidesOut = false;
 
   /// Runs the emission: returns (under, stable, over) tile layers in paint
   /// order and the section pills.
@@ -113,10 +138,8 @@ final class _TileEmitter {
     // The emitted band is a single lattice anchored at
     // (emittedFocalLeft, focalTop), so the visible slot-offset range is
     // one interval — each margin below covers slots slivered on an edge.
-    // The focal slot itself always emits: under the centre-scale anchor
-    // an off-centre focal legitimately slides past a bezel mid-gesture,
-    // and dropping its tile would break the "focal is always in the
-    // frame" invariant callers (and tests) rely on.
+    // Every range includes offset 0: the focal slot always emits (see
+    // [_emitSlot]).
     final minColumnOffset = math.min(((-cellWidth - emittedFocalLeft) / strideX).floor() - 1, 0);
     final maxColumnOffset = math.max(((viewport.width - emittedFocalLeft) / strideX).floor() + 1, 0);
     final minRowOffset = math.min(((clipTop - cellHeight - focalTop) / strideY).floor() - 1, 0);
@@ -128,308 +151,272 @@ final class _TileEmitter {
     // only slide when the content is taller than the screen; partial
     // first/last-row slots never slide (the rest grid leaves them empty
     // too), so they fade.
-    final bottomRowsSlide = denser.rowCount(itemCount) * strideY >= bandBottom - clipTop - larger.spacing;
-    final denserLastRow = denser.rowOf(itemCount - 1);
+    _bottomRowsSlide = denser.rowCount(itemCount) * strideY >= bandBottom - clipTop - larger.spacing;
+    _denserLastRow = denser.rowOf(itemCount - 1);
 
-    // Each stop's "next screen" — the rows its own grid shows at scroll
-    // [rest] — counted off the focal row: its rest screen top leaves
-    // `focalTop / rowStride` rows above it and `(height − focalTop) /
-    // rowStride` rows at/below it (the focal row itself included). That
-    // is exactly `rowAtY(rest) .. rowAtY(rest + height)` with no phantom
-    // margin: only slots inside the window update their photo during the
-    // reflow; slots outside keep the photo they already had instead of
-    // remapping to an item the destination screen doesn't have (iOS's
-    // ghost edges on a 16→5 pinch).
-    (int, int) nextScreen(MorphGridStop stop, int focalRow, double rest) {
-      final focalTop = stop.rowTop(focalRow, origin) - rest;
-      return (
-        focalRow - (focalTop / stop.rowStride).ceil(),
-        focalRow + ((viewport.height - focalTop) / stop.rowStride).floor(),
-      );
-    }
-
-    final (windowTopLarger, windowBottomLarger) = nextScreen(larger, focalRowLarger, restScrolls[lowerStop]);
+    final (windowTopSparser, windowBottomSparser) = _nextScreen(larger, focalRowLarger, restScrolls[lowerStop]);
     final (windowTopDenser, windowBottomDenser) = progress == 0
-        ? (windowTopLarger, windowBottomLarger)
-        : nextScreen(denser, focalRowDenser, restScrolls[lowerStop + 1]);
-    // Travelling sparser (level below where the pinch began) departs the
-    // denser stop's layer: `dense` stays solid everywhere and `sparse`
-    // materialises only inside the larger stop's next screen. Travelling
-    // denser is the mirror: `sparse` stays, `dense` arrives inside the
-    // denser stop's window.
-    final (startVisibleTop, startVisibleBottom) = nextScreen(
-      pinchStartStop,
-      pinchStartStop.rowOf(focalIndex),
-      startScroll,
-    );
-    bool wasOnStartScreen(int index) =>
-        pinchStartStop.rowOf(index) >= startVisibleTop && pinchStartStop.rowOf(index) <= startVisibleBottom;
-
-    final underTiles = <MorphTile>[];
-    final stableTiles = <MorphTile>[];
-    final overTiles = <MorphTile>[];
-    final pills = <MorphPill>[];
-    final largerTileSize = larger.tileWidth.ceil();
-    final denserTileSize = denser.tileWidth.ceil();
+        ? (windowTopSparser, windowBottomSparser)
+        : _nextScreen(denser, focalRowDenser, restScrolls[lowerStop + 1]);
+    _windowTopSparser = windowTopSparser;
+    _windowBottomSparser = windowBottomSparser;
+    _windowTopDenser = windowTopDenser;
+    _windowBottomDenser = windowBottomDenser;
+    _sparserTileSize = larger.tileWidth.ceil();
+    _denserTileSize = denser.tileWidth.ceil();
 
     for (var rowOffset = minRowOffset; rowOffset <= maxRowOffset; rowOffset++) {
       for (var columnOffset = minColumnOffset; columnOffset <= maxColumnOffset; columnOffset++) {
-        // The slot's emitted rect — anchored directly on the band: the
-        // focal slot's glide position plus this slot's offset at the
-        // shared stride. No blend needed: both stops' slot spaces anchor
-        // the same focal slot, so their position difference is a uniform
-        // translation (the old per-slot `Rect` lerp resolved to this
-        // same point while paying four lerps).
-        final rect = Rect.fromLTWH(
-          emittedFocalLeft + columnOffset * strideX,
-          focalTop + rowOffset * strideY,
-          cellWidth,
-          cellHeight,
-        );
-        // Half-pixel slack: slivers resting exactly on an edge would
-        // otherwise flicker in and out with float noise. The focal slot
-        // itself is exempt: under the centre-scale anchor an off-centre
-        // focal legitimately slides fully past a bezel mid-gesture, and
-        // callers rely on its tile being emitted (position reads, layer
-        // keys) even while it paints nothing onscreen.
-        if (rowOffset != 0 || columnOffset != 0) {
-          if (rect.right <= 0.5 ||
-              rect.left >= viewport.width - 0.5 ||
-              rect.bottom <= clipTop + 0.5 ||
-              rect.top >= viewport.height - 0.5) {
-            continue;
-          }
-        }
-        // Emit in real screen coords — mirrored about the horizontal axis
-        // when the scroll axis is reversed.
-        final tile = reversed
-            ? Rect.fromLTRB(rect.left, viewport.height - rect.bottom, rect.right, viewport.height - rect.top)
-            : rect;
-        // The item each slot holds resolves through the stop's real
-        // slot→item mapping: interior rows are linear in ±columnOffset
-        // either way (mirrored rows descend), and the clamped head/tail
-        // rows and phase holes report −1 so the partner lattice — not an
-        // extrapolated item — fills them, exactly as the committed grid
-        // leaves them empty.
-        final denseRow = focalRowDenser + rowOffset;
-        final denseItem = denser.itemAt(denseRow * denser.columns + focalColumnDenser + columnOffset, itemCount);
-        final hasDense = denseItem >= 0 && denseItem < itemCount;
-        final horizontallyVisible = rect.center.dx >= 0 && rect.center.dx < viewport.width;
-
-        // The larger-tile stop's photo in this slot: same slot offset from
-        // the focal photo, in that stop's (helical) column count.
-        final sparseRow = focalRowLarger + rowOffset;
-        final sparseItem = larger.itemAt(sparseRow * larger.columns + focalColumnLarger + columnOffset, itemCount);
-        final hasSparse = sparseItem >= 0 && sparseItem < itemCount;
-        // The morph region is the destination screen's own rectangle in
-        // slot space: the `columns`-wide band of slot offsets that land
-        // on the lattice's real columns, times the rest-screen row
-        // window. `itemAt` resolves the slot's index LINEARLY, so a
-        // column offset off the grid edge wraps to a real item from a
-        // neighbouring row — a membership test on the item ("is this
-        // photo on the next screen") flags those wrapped slots too, and
-        // flagged ops deform — the union reads as a ragged band far
-        // wider than the next screen. The check below gates on the
-        // SLOT's destination coordinates instead, so the region is a
-        // strict rectangle: slots outside it hold their departing photo
-        // rigid, and no arriving copy may materialise where the
-        // destination grid has no cell.
-        final sparseInRect =
-            (focalColumnLarger + columnOffset) >= 0 &&
-            (focalColumnLarger + columnOffset) < larger.columns &&
-            sparseRow >= windowTopLarger &&
-            sparseRow <= windowBottomLarger;
-        final denseInRect =
-            (focalColumnDenser + columnOffset) >= 0 &&
-            (focalColumnDenser + columnOffset) < denser.columns &&
-            denseRow >= windowTopDenser &&
-            denseRow <= windowBottomDenser;
-        final onNextScreen = zoomIn ? sparseInRect : denseInRect;
-        const boundaryBand = 0.03;
-        final arrivingBoundary = zoomIn ? progress < boundaryBand : progress > 1 - boundaryBand;
-        // The single predicate behind every "may the arriving layer paint
-        // here" question: inside the destination rectangle (plus,
-        // zoom-out, slots whose departing item wasn't on the start screen
-        // — new territory sliding in), or inside the sliver of progress
-        // at the interval edge the arriving side owns. Every emit
-        // condition and opacity below keys off it — if any drifted to a
-        // copy, the departing layer could be dropped while nothing
-        // arrives to cover it.
-        final arrivingVisible = zoomIn
-            ? onNextScreen || arrivingBoundary
-            : onNextScreen || !wasOnStartScreen(sparseItem) || arrivingBoundary;
-        // Does the arriving copy actually cover this slot this frame —
-        // the arriving lattice has an item here, it differs from the
-        // departing one, and its paint gate is open. The keep-departing
-        // guard keys on it: a slot whose arriving item paints nothing
-        // keeps its departing photo to the interval end.
-        final arrivingPaints = (zoomIn ? hasSparse : hasDense) && denseItem != sparseItem && arrivingVisible;
-
-        // `denseItem == sparseItem` means the same item occupies this
-        // slot offset in both lattices — it is real content at both ends
-        // of the transition, so it stays solid regardless of where the
-        // rest-screen window currently sits — as long as its destination
-        // slot is on the next screen (otherwise it is departing-only).
-        if (hasDense && hasSparse && denseItem == sparseItem && onNextScreen) {
-          stableTiles.add((
-            index: denseItem,
-            columnOffset: columnOffset,
-            rowOffset: rowOffset,
-            rect: tile,
-            opacity: 1.0,
-            targetSize: largerTileSize,
-            onNextScreen: onNextScreen,
-            arriving: false,
-          ));
-        } else {
-          // Whole rows only the larger-tile stop has slide out under the
-          // header / past the bottom as the clamp moves the lattice, so
-          // they stay solid — fading them would expose background.
-          final rowSlidesOut = !hasDense && (denseRow < 0 || (denseRow > denserLastRow && bottomRowsSlide));
-          if (zoomIn) {
-            // Departing `dense` stays solid — it is both the coverage and
-            // the ghost: outside the larger stop's window the old photo
-            // simply remains until its slot slides off. Where the arriving
-            // stop has no item in this slot at all it is new content
-            // rather than a ghost, so it fades in with the window instead
-            // of snapping to full opacity the moment crossfade leaves 0.
-            // Off the next screen the departing photo also covers the
-            // pre-window region (`progress > 0`) where `crossfade` is
-            // still 0 — otherwise the pure-lattice frame would swap the
-            // cell to the arriving photo a third of the gesture early;
-            // it may only be replaced at the commit itself.
-            if (hasDense && (crossfade > 0 || (!arrivingPaints && progress > 0))) {
-              underTiles.add((
-                index: denseItem,
-                columnOffset: columnOffset,
-                rowOffset: rowOffset,
-                rect: tile,
-                opacity: hasSparse ? 1.0 : crossfade,
-                targetSize: denserTileSize,
-                // The lone warp keys on the slot's rectangle flag: a
-                // departing photo inside the morph region warps with
-                // it; outside it stays rigid coverage, matching the
-                // zoom-out contract (the debug veil keys on this flag
-                // too — the heatmap draws the rectangle, not items).
-                onNextScreen: onNextScreen,
-                arriving: false,
-              ));
-            }
-            // The arriving stop's rest tile always emits (`crossfade <=
-            // 0` keeps stop-boundary frames exact) — but off-screen
-            // slots only inside the boundary band, so their cells hold
-            // the departing photo until the stop is actually reached.
-            // A padding slot's fade-in stays keyed at off-screen slots
-            // too, but paints at 0 outside its boundary band — popping
-            // the key in or out mid-window would break continuity.
-            if (hasSparse && ((crossfade <= 0 && arrivingVisible) || (!hasDense && crossfade < 1))) {
-              underTiles.add((
-                index: sparseItem,
-                columnOffset: columnOffset,
-                rowOffset: rowOffset,
-                rect: tile,
-                opacity: rowSlidesOut || crossfade <= 0 ? 1.0 : (arrivingVisible ? 1 - crossfade : 0.0),
-                targetSize: largerTileSize,
-                onNextScreen: onNextScreen,
-                // The sparse item is the arriving stop's content — the
-                // rest-keyed carrier and the padding materialise alike.
-                arriving: true,
-              ));
-            }
-            // `denseItem == sparseItem` lands here only when the slot is
-            // off the next screen — the "arriving" side is the same
-            // departing photo, so no ghost layer may emit for it. The
-            // ghost itself stays keyed but paints at 0 off the next
-            // screen outside the boundary band.
-            if (hasSparse && hasDense && crossfade > 0 && denseItem != sparseItem) {
-              overTiles.add((
-                index: sparseItem,
-                columnOffset: columnOffset,
-                rowOffset: rowOffset,
-                rect: tile,
-                opacity: arrivingVisible ? 1 - crossfade : 0.0,
-                targetSize: largerTileSize,
-                onNextScreen: onNextScreen,
-                arriving: true,
-              ));
-            }
-          } else {
-            // Departing `sparse` stays solid under `dense`; `dense`
-            // materialises only inside the denser stop's next screen.
-            // Departing `sparse` stays rigid: a slot whose arriving copy
-            // can't paint (off the focal window, or its wrapped item
-            // outside the item row window) keeps it to the interval end
-            // (`progress < 1`) since nothing arrives to cover it —
-            // `crossfade` saturates early and would drop it mid-frame
-            // leaving an uncovered pop.
-            if (hasSparse && (rowSlidesOut || crossfade < 1 || (!arrivingPaints && progress < 1))) {
-              underTiles.add((
-                index: sparseItem,
-                columnOffset: columnOffset,
-                rowOffset: rowOffset,
-                rect: tile,
-                opacity: hasDense || rowSlidesOut ? 1.0 : 1 - crossfade,
-                targetSize: largerTileSize,
-                // Same slot-rectangle flag as the zoom-in departing
-                // copy — a departing op never lone-warps, so it only
-                // steers the veil, and the question it answers stays
-                // "is this slot inside the destination screen's
-                // rectangle".
-                onNextScreen: onNextScreen,
-                arriving: false,
-              ));
-            }
-            // `denseItem == sparseItem` lands here only when the slot is
-            // off the next screen — no ghost of the departing photo.
-            // The ghost stays keyed but paints at 0 off the next screen
-            // outside the boundary band, where the rest-key identity
-            // needs it opaque.
-            if (hasDense && crossfade > 0 && denseItem != sparseItem) {
-              overTiles.add((
-                index: denseItem,
-                columnOffset: columnOffset,
-                rowOffset: rowOffset,
-                rect: tile,
-                opacity: arrivingVisible ? crossfade : 0.0,
-                targetSize: denserTileSize,
-                onNextScreen: onNextScreen,
-                arriving: true,
-              ));
-            }
-          }
-        }
-        // Pills ride their tile's emitted top; arriving-layer pills
-        // follow the same next-screen gate as their tiles.
-        if (horizontallyVisible &&
-            larger.showsLabels &&
-            hasSparse &&
-            isSectionStart(sparseItem) &&
-            (zoomIn ? onNextScreen : crossfade < 1)) {
-          pills.add((
-            index: sparseItem,
-            columnOffset: columnOffset,
-            rowOffset: rowOffset,
-            top: tile.top,
-            opacity: 1 - crossfade,
-            layer: 0,
-          ));
-        }
-        if (horizontallyVisible &&
-            denser.showsLabels &&
-            hasDense &&
-            isSectionStart(denseItem) &&
-            (zoomIn ? crossfade > 0 : onNextScreen && crossfade > 0)) {
-          pills.add((
-            index: denseItem,
-            columnOffset: columnOffset,
-            rowOffset: rowOffset,
-            top: tile.top,
-            opacity: zoomIn ? 1.0 : crossfade,
-            layer: 1,
-          ));
-        }
+        _emitSlot(columnOffset, rowOffset);
       }
     }
-    return (underTiles, stableTiles, overTiles, pills);
+    return (_underTiles, _stableTiles, _overTiles, _pills);
   }
+
+  /// A stop's "next screen" — the rows its own grid shows at scroll
+  /// [rest] — counted off the focal row: its rest screen top leaves
+  /// `focalRowTop / rowStride` rows above it and `(height − focalRowTop) /
+  /// rowStride` rows at/below it (the focal row itself included). That
+  /// is exactly `rowAtY(rest) .. rowAtY(rest + height)` with no phantom
+  /// margin: only slots inside the window update their photo during the
+  /// reflow; slots outside keep the photo they already had instead of
+  /// remapping to an item the destination screen doesn't have (iOS's
+  /// ghost edges on a 16→5 pinch).
+  (int, int) _nextScreen(MorphGridStop stop, int focalRow, double rest) {
+    final focalRowTop = stop.rowTop(focalRow, origin) - rest;
+    return (
+      focalRow - (focalRowTop / stop.rowStride).ceil(),
+      focalRow + ((viewport.height - focalRowTop) / stop.rowStride).floor(),
+    );
+  }
+
+  /// Resolves the facts of the slot at ([columnOffset], [rowOffset]) and
+  /// emits its tiles and pills.
+  @pragma('vm:prefer-inline')
+  void _emitSlot(int columnOffset, int rowOffset) {
+    // The slot's emitted rect — anchored directly on the band: the focal
+    // slot's glide position plus this slot's offset at the shared stride.
+    // No blend needed: both stops' slot spaces anchor the same focal slot,
+    // so their position difference is a uniform translation.
+    final rect = Rect.fromLTWH(
+      emittedFocalLeft + columnOffset * strideX,
+      focalTop + rowOffset * strideY,
+      cellWidth,
+      cellHeight,
+    );
+    // Half-pixel slack: slivers resting exactly on an edge would otherwise
+    // flicker in and out with float noise. The focal slot itself is
+    // exempt: under the centre-scale anchor an off-centre focal
+    // legitimately slides fully past a bezel mid-gesture, and callers (and
+    // tests) rely on its tile being emitted (position reads, layer keys,
+    // the "focal is always in the frame" invariant) even while it paints
+    // nothing onscreen.
+    if (rowOffset != 0 || columnOffset != 0) {
+      if (rect.right <= 0.5 ||
+          rect.left >= viewport.width - 0.5 ||
+          rect.bottom <= clipTop + 0.5 ||
+          rect.top >= viewport.height - 0.5) {
+        return;
+      }
+    }
+    _columnOffset = columnOffset;
+    _rowOffset = rowOffset;
+    // Emit in real screen coords — mirrored about the horizontal axis when
+    // the scroll axis is reversed.
+    _tile = reversed
+        ? Rect.fromLTRB(rect.left, viewport.height - rect.bottom, rect.right, viewport.height - rect.top)
+        : rect;
+
+    // The item each slot holds resolves through the stop's real slot→item
+    // mapping: interior rows are linear in ±columnOffset either way
+    // (mirrored rows descend), and the clamped head/tail rows and phase
+    // holes report −1 so the partner lattice — not an extrapolated item —
+    // fills them, exactly as the committed grid leaves them empty.
+    final denserRow = focalRowDenser + rowOffset;
+    _denserItem = denser.itemAt(denserRow * denser.columns + focalColumnDenser + columnOffset, itemCount);
+    _hasDenser = _denserItem >= 0 && _denserItem < itemCount;
+    final horizontallyVisible = rect.center.dx >= 0 && rect.center.dx < viewport.width;
+
+    // The larger-tile stop's photo in this slot: same slot offset from the
+    // focal photo, in that stop's (helical) column count.
+    final sparserRow = focalRowLarger + rowOffset;
+    _sparserItem = larger.itemAt(sparserRow * larger.columns + focalColumnLarger + columnOffset, itemCount);
+    _hasSparser = _sparserItem >= 0 && _sparserItem < itemCount;
+
+    // Gate on the SLOT's destination coordinates (a strict rectangle), never
+    // on item membership — AGENTS.md "Image gating (next screen)".
+    _sparserInRect =
+        (focalColumnLarger + columnOffset) >= 0 &&
+        (focalColumnLarger + columnOffset) < larger.columns &&
+        sparserRow >= _windowTopSparser &&
+        sparserRow <= _windowBottomSparser;
+    final denserInRect =
+        (focalColumnDenser + columnOffset) >= 0 &&
+        (focalColumnDenser + columnOffset) < denser.columns &&
+        denserRow >= _windowTopDenser &&
+        denserRow <= _windowBottomDenser;
+    _onNextScreen = zoomIn ? _sparserInRect : denserInRect;
+    final arrivingBoundary = zoomIn ? progress < _boundaryBand : progress > 1 - _boundaryBand;
+    // The single predicate behind every "may the arriving layer paint
+    // here" question: inside the destination rectangle (plus, zoom-out,
+    // new territory — slots outside the departing stop's own rectangle),
+    // or inside the boundary band the arriving side owns. Every emit
+    // condition and opacity below keys off it — if any drifted to a copy,
+    // the departing layer could be dropped while nothing arrives to cover
+    // it.
+    _arrivingVisible = zoomIn
+        ? _onNextScreen || arrivingBoundary
+        : _onNextScreen || !_sparserInRect || arrivingBoundary;
+    // Does the arriving copy actually cover this slot this frame — the
+    // arriving lattice has an item here, it differs from the departing
+    // one, and its paint gate is open. The keep-departing guard keys on
+    // it: a slot whose arriving item paints nothing keeps its departing
+    // photo to the interval end.
+    _arrivingPaints = (zoomIn ? _hasSparser : _hasDenser) && _denserItem != _sparserItem && _arrivingVisible;
+
+    // `denserItem == sparserItem` means the same item occupies this slot
+    // offset in both lattices — it is real content at both ends of the
+    // transition, so it stays solid regardless of where the rest-screen
+    // window currently sits — as long as its destination slot is on the
+    // next screen (otherwise it is departing-only).
+    if (_hasDenser && _hasSparser && _denserItem == _sparserItem && _onNextScreen) {
+      _stableTiles.add(_tileOf(_denserItem, 1.0, _sparserTileSize, arriving: false));
+    } else {
+      // Whole rows only the larger-tile stop has slide out under the
+      // header / past the bottom as the clamp moves the lattice, so they
+      // stay solid — fading them would expose background.
+      _rowSlidesOut = !_hasDenser && (denserRow < 0 || (denserRow > _denserLastRow && _bottomRowsSlide));
+      if (zoomIn) {
+        _emitZoomIn();
+      } else {
+        _emitZoomOut();
+      }
+    }
+    _emitPills(horizontallyVisible);
+  }
+
+  /// Zoom-in arm: departing `denser` coverage, the arriving `sparser` rest
+  /// carrier, and the `sparser` ghost over it.
+  @pragma('vm:prefer-inline')
+  void _emitZoomIn() {
+    // Departing `denser` stays solid — it is both the coverage and the
+    // ghost: outside the larger stop's window the old photo simply remains
+    // until its slot slides off. Where the arriving stop has no item in
+    // this slot at all it is new content rather than a ghost, so it fades
+    // in with the window instead of snapping to full opacity the moment
+    // crossfade leaves 0. Off the next screen the departing photo also
+    // covers the pre-window region (`progress > 0`) where `crossfade` is
+    // still 0 — otherwise the pure-lattice frame would swap the cell to the
+    // arriving photo before the window; it may only be replaced at the
+    // commit itself.
+    //
+    // Its onNextScreen flag drives the lone warp: a departing photo inside
+    // the morph region warps with it; outside it stays rigid coverage.
+    if (_hasDenser && (crossfade > 0 || (!_arrivingPaints && progress > 0))) {
+      _underTiles.add(_tileOf(_denserItem, _hasSparser ? 1.0 : crossfade, _denserTileSize, arriving: false));
+    }
+    // The arriving stop's rest tile always emits (`crossfade <= 0` keeps
+    // stop-boundary frames exact) — but off-screen slots only inside the
+    // boundary band, so their cells hold the departing photo until the
+    // stop is actually reached. A padding slot's fade-in stays keyed at
+    // off-screen slots too, but paints at 0 outside its boundary band —
+    // popping the key in or out mid-window would break continuity. The
+    // rest-keyed carrier and the padding are both arriving content.
+    if (_hasSparser && ((crossfade <= 0 && _arrivingVisible) || (!_hasDenser && crossfade < 1))) {
+      _underTiles.add(
+        _tileOf(
+          _sparserItem,
+          _rowSlidesOut || crossfade <= 0 ? 1.0 : (_arrivingVisible ? 1 - crossfade : 0.0),
+          _sparserTileSize,
+          arriving: true,
+        ),
+      );
+    }
+    // `denserItem == sparserItem` lands here only when the slot is off the
+    // next screen — the "arriving" side is the same departing photo, so no
+    // ghost layer may emit for it. The ghost itself stays keyed but paints
+    // at 0 off the next screen outside the boundary band.
+    if (_hasSparser && _hasDenser && crossfade > 0 && _denserItem != _sparserItem) {
+      _overTiles.add(_tileOf(_sparserItem, _arrivingVisible ? 1 - crossfade : 0.0, _sparserTileSize, arriving: true));
+    }
+  }
+
+  /// Zoom-out arm: departing `sparser` coverage and the arriving `denser`
+  /// ghost over it.
+  @pragma('vm:prefer-inline')
+  void _emitZoomOut() {
+    // Departing `sparser` stays solid and rigid under `denser`, which
+    // materialises only inside the denser stop's next screen. A slot whose
+    // arriving copy can't paint keeps it to the interval end
+    // (`progress < 1`) since nothing arrives to cover it — `crossfade`
+    // saturates early and would drop it mid-frame leaving an uncovered
+    // pop. A wrapped slot (off the departing stop's own screen) whose
+    // destination has no photo at all — past the list's head or tail — is
+    // not held: its photo repeats one shown at its real slot, so it fades
+    // with the crossfade like any content the destination doesn't have.
+    //
+    // Its onNextScreen flag only steers the debug veil (a departing op
+    // never lone-warps).
+    if (_hasSparser &&
+        (_rowSlidesOut || crossfade < 1 || (!_arrivingPaints && progress < 1 && (_sparserInRect || _hasDenser)))) {
+      _underTiles.add(
+        _tileOf(_sparserItem, _hasDenser || _rowSlidesOut ? 1.0 : 1 - crossfade, _sparserTileSize, arriving: false),
+      );
+    }
+    // `denserItem == sparserItem` lands here only when the slot is off the
+    // next screen — no ghost of the departing photo. The ghost stays keyed
+    // but paints at 0 off the next screen outside the boundary band, where
+    // the rest-key identity needs it opaque.
+    if (_hasDenser && crossfade > 0 && _denserItem != _sparserItem) {
+      _overTiles.add(_tileOf(_denserItem, _arrivingVisible ? crossfade : 0.0, _denserTileSize, arriving: true));
+    }
+  }
+
+  /// Pills ride their tile's emitted top; arriving-layer pills follow the
+  /// same next-screen gate as their tiles.
+  @pragma('vm:prefer-inline')
+  void _emitPills(bool horizontallyVisible) {
+    if (horizontallyVisible &&
+        larger.showsLabels &&
+        _hasSparser &&
+        isSectionStart(_sparserItem) &&
+        (zoomIn ? _onNextScreen : crossfade < 1)) {
+      _pills.add((
+        index: _sparserItem,
+        columnOffset: _columnOffset,
+        rowOffset: _rowOffset,
+        top: _tile.top,
+        opacity: 1 - crossfade,
+        layer: 0,
+      ));
+    }
+    if (horizontallyVisible &&
+        denser.showsLabels &&
+        _hasDenser &&
+        isSectionStart(_denserItem) &&
+        (zoomIn ? crossfade > 0 : _onNextScreen && crossfade > 0)) {
+      _pills.add((
+        index: _denserItem,
+        columnOffset: _columnOffset,
+        rowOffset: _rowOffset,
+        top: _tile.top,
+        opacity: zoomIn ? 1.0 : crossfade,
+        layer: 1,
+      ));
+    }
+  }
+
+  /// The current slot's tile: only what differs between call sites is
+  /// passed; slot offsets, rect and the next-screen flag are shared.
+  @pragma('vm:prefer-inline')
+  MorphTile _tileOf(int index, double opacity, int targetSize, {required bool arriving}) => (
+    index: index,
+    columnOffset: _columnOffset,
+    rowOffset: _rowOffset,
+    rect: _tile,
+    opacity: opacity,
+    targetSize: targetSize,
+    onNextScreen: _onNextScreen,
+    arriving: arriving,
+  );
 }
