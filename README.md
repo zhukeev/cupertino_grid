@@ -225,6 +225,10 @@ return the group's key.
 - `onVisibleAnchorChanged` — the topmost row's anchor item and scroll
   direction, for resolution-aware prefetch.
 - `onNearEnd` / `nearEndExtent` — pagination trigger.
+- `scrollCacheExtentFor` / `tileRepaintBoundariesFor` — per-stop tuning for
+  dense stops: how many rows past the viewport stay built, and whether each
+  tile keeps a layer of its own. Several hundred small tiles are cheaper
+  with a short cache and one shared layer.
 - `overlayBuilder` — a layer between the resting grid and the morph overlay
   (a timeline scrubber), with stop, grid origin, scroll controller and
   `morphActive`.

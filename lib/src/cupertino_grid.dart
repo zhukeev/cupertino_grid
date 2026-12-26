@@ -158,6 +158,7 @@ final class CupertinoGrid extends StatefulWidget {
     this.morphCoverageLeading,
     this.physics,
     this.scrollCacheExtentFor,
+    this.tileRepaintBoundariesFor,
     this.overlayFadeDuration = const Duration(milliseconds: 140),
     this.debugLog,
     this.debugMorphPaint = false,
@@ -451,6 +452,19 @@ final class CupertinoGrid extends StatefulWidget {
   /// Return a smaller extent there. The extent of the committed stop
   /// applies; a morph paints its own tiles and is not affected.
   final ScrollCacheExtent Function(int columns)? scrollCacheExtentFor;
+
+  /// Whether each tile of the resting grid paints into a layer of its own,
+  /// for a given column count — defaults to true at every stop, the way a
+  /// [SliverGrid] wraps its children in repaint boundaries. With its own
+  /// layer a tile that changes repaints alone, and a scroll moves the
+  /// layers without repainting any tile. The price is one layer per tile
+  /// for the compositor to carry on every frame: at a dense stop that is
+  /// several hundred layers. Return false there and the visible tiles
+  /// paint into the one layer of the scroll view; a scroll, and a tile
+  /// that changes, then repaint all of them, which is cheap when a tile is
+  /// a couple of draw calls. The answer of the committed stop applies; a
+  /// morph paints its own tiles and is not affected.
+  final bool Function(int columns)? tileRepaintBoundariesFor;
 
   /// How long the morph overlay takes to fade out after a commit lands.
   final Duration overlayFadeDuration;

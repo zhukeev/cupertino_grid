@@ -215,13 +215,14 @@ final class _SlotGridState extends State<_SlotGrid> {
           if (item < 0 || item >= itemCount) return const SizedBox.shrink();
           final key = host._keyOf(item);
           final animation = model.incomingFor(key);
-          return FadeTransition(
+          return _TileArrival(
             key: ValueKey<Object?>(key),
-            opacity: animation,
-            child: ScaleTransition(scale: animation, child: host.widget.itemBuilder(context, item, tileSize)),
+            animation: animation,
+            child: host.widget.itemBuilder(context, item, tileSize),
           );
         },
         childCount: liveCount + model.ghostCount,
+        addRepaintBoundaries: host.widget.tileRepaintBoundariesFor?.call(stop.columns) ?? true,
         // Keyed children relocate instead of churning: an item key maps to
         // its slot, a ghost key to its own position.
         findChildIndexCallback: (Key key) {
@@ -235,5 +236,159 @@ final class _SlotGridState extends State<_SlotGrid> {
         },
       ),
     );
+  }
+}
+
+/// A tile's insert animation: its child fades and scales in about its
+/// centre while [animation] runs 0 → 1, what a `FadeTransition` over a
+/// `ScaleTransition` paints. The difference is at rest. A `FadeTransition`
+/// keeps its child in an opacity layer at full opacity too, so every tile
+/// of the grid would stay a layer of its own for as long as it is built;
+/// here a finished animation leaves nothing between the tile and its
+/// parent.
+final class _TileArrival extends SingleChildRenderObjectWidget {
+  const _TileArrival({super.key, required this.animation, super.child});
+
+  final Animation<double> animation;
+
+  @override
+  _RenderTileArrival createRenderObject(BuildContext context) => _RenderTileArrival(animation);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderTileArrival renderObject) {
+    renderObject.animation = animation;
+  }
+}
+
+final class _RenderTileArrival extends RenderProxyBox {
+  _RenderTileArrival(this._animation) : _progress = _clamped(_animation.value);
+
+  static double _clamped(double value) => value.clamp(0.0, 1.0);
+
+  Animation<double> get animation => _animation;
+  Animation<double> _animation;
+  set animation(Animation<double> value) {
+    if (identical(_animation, value)) return;
+    if (attached) _animation.removeListener(_progressed);
+    _animation = value;
+    if (attached) _animation.addListener(_progressed);
+    _progressed();
+  }
+
+  /// The animation's value this object last painted with.
+  double _progress;
+
+  int get _alpha => ui.Color.getAlphaFromOpacity(_progress);
+
+  /// The animation has finished: the child paints as if this object were
+  /// not there.
+  bool get _settled => _progress >= 1.0;
+
+  /// The scale layer of an arrival that paints composited children; the
+  /// opacity layer is [layer].
+  final _scaleLayer = LayerHandle<TransformLayer>();
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _animation.addListener(_progressed);
+    _progressed();
+  }
+
+  @override
+  void detach() {
+    _animation.removeListener(_progressed);
+    super.detach();
+  }
+
+  @override
+  void dispose() {
+    _scaleLayer.layer = null;
+    super.dispose();
+  }
+
+  void _progressed() {
+    final progress = _clamped(_animation.value);
+    if (progress == _progress) return;
+    final hadLayer = alwaysNeedsCompositing;
+    final wasHidden = _alpha == 0;
+    _progress = progress;
+    if (alwaysNeedsCompositing != hadLayer) markNeedsCompositingBitsUpdate();
+    if ((_alpha == 0) != wasHidden) markNeedsSemanticsUpdate();
+    markNeedsPaint();
+  }
+
+  /// Only a partly transparent child needs a layer, for its opacity.
+  @override
+  bool get alwaysNeedsCompositing => child != null && _alpha > 0 && _alpha < 255;
+
+  Matrix4 get _scaleAboutCentre {
+    final centre = size.center(Offset.zero);
+    return Matrix4.identity()
+      ..translateByDouble(centre.dx, centre.dy, 0, 1)
+      ..scaleByDouble(_progress, _progress, 1, 1)
+      ..translateByDouble(-centre.dx, -centre.dy, 0, 1);
+  }
+
+  @override
+  bool paintsChild(RenderBox child) => _alpha > 0;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final child = this.child;
+    if (child == null || _alpha == 0) {
+      layer = null;
+      _scaleLayer.layer = null;
+      return;
+    }
+    if (_settled) {
+      layer = null;
+      _scaleLayer.layer = null;
+      context.paintChild(child, offset);
+      return;
+    }
+    if (_alpha == 255) {
+      layer = null;
+      _paintScaled(context, offset);
+      return;
+    }
+    layer = context.pushOpacity(offset, _alpha, _paintScaled, oldLayer: layer as OpacityLayer?);
+  }
+
+  void _paintScaled(PaintingContext context, Offset offset) {
+    _scaleLayer.layer = context.pushTransform(
+      child!.needsCompositing,
+      offset,
+      _scaleAboutCentre,
+      super.paint,
+      oldLayer: _scaleLayer.layer,
+    );
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    if (_settled) return super.hitTestChildren(result, position: position);
+    return result.addWithPaintTransform(
+      transform: _scaleAboutCentre,
+      position: position,
+      hitTest: (result, position) => super.hitTestChildren(result, position: position),
+    );
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    if (!_settled) transform.multiply(_scaleAboutCentre);
+  }
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    final child = this.child;
+    if (child != null && _alpha != 0) visitor(child);
+  }
+
+  @override
+  void debugFillProperties(DiagnosticPropertiesBuilder properties) {
+    super.debugFillProperties(properties);
+    properties.add(DiagnosticsProperty<Animation<double>>('animation', animation));
   }
 }

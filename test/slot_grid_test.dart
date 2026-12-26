@@ -1,4 +1,5 @@
 import 'package:cupertino_grid/cupertino_grid.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -95,15 +96,51 @@ void main() {
     items = [...items]..insert(7, 'new');
     await tester.pumpWidget(grid(items));
     await tester.pump(duration ~/ 2);
-    FadeTransition fade() =>
-        tester.widget<FadeTransition>(find.ancestor(of: find.text('new'), matching: find.byType(FadeTransition)).first);
-    expect(fade().opacity.value, inExclusiveRange(0.0, 1.0));
-    final center = tester.getRect(find.text('new')).center;
-    expect(center.dx, closeTo(slot.center.dx, 1e-6));
-    expect(center.dy, closeTo(slot.center.dy, 1e-6));
+    // The opacity layer a tile sits in, between it and the sliver.
+    OpacityLayer? opacityLayerOf(String tile) {
+      RenderObject? node = tester.renderObject(find.text(tile));
+      while (node != null && node is! RenderSliver) {
+        final layer = node.debugLayer;
+        if (layer is OpacityLayer) return layer;
+        node = node.parent;
+      }
+      return null;
+    }
+
+    // Half way in: partly transparent, and smaller than its slot, about
+    // the slot's centre. A tile that was already there has no such layer.
+    expect(opacityLayerOf('new')?.alpha, inExclusiveRange(0, 255));
+    expect(opacityLayerOf('i8'), isNull);
+    final arriving = tester.getRect(find.text('new'));
+    expect(arriving.center.dx, closeTo(slot.center.dx, 1e-6));
+    expect(arriving.center.dy, closeTo(slot.center.dy, 1e-6));
 
     await tester.pumpAndSettle();
-    expect(fade().opacity.value, 1.0);
+    // Landed: full size, and no opacity layer left behind.
+    expect(opacityLayerOf('new'), isNull);
+    final landed = tester.getRect(find.text('new'));
+    expect(landed.center.dx, closeTo(slot.center.dx, 1e-6));
+    expect(landed.center.dy, closeTo(slot.center.dy, 1e-6));
+    expect(arriving.width, lessThan(landed.width));
+  });
+
+  testWidgets('a tile that is arriving takes taps where it is painted', (tester) async {
+    await setUp(tester);
+    var items = [for (var i = 0; i < 60; i++) 'i$i'];
+    await tester.pumpWidget(grid(items));
+    await tester.pumpAndSettle();
+    final slot = tester.getRect(find.text('i7'));
+
+    items = [...items]..insert(7, 'new');
+    await tester.pumpWidget(grid(items));
+    await tester.pump(duration ~/ 2);
+    // The centre of the slot is inside the scaled tile.
+    final hit = tester.hitTestOnBinding(slot.center);
+    final text = tester.renderObject(find.text('new'));
+    expect(hit.path.any((entry) => entry.target == text), isTrue);
+    // A corner of the slot is outside it: the tile is half its size.
+    final corner = tester.hitTestOnBinding(slot.topLeft + const Offset(1, 1));
+    expect(corner.path.any((entry) => entry.target == text), isFalse);
   });
 
   testWidgets('keyed tiles relocate without remounting', (tester) async {
