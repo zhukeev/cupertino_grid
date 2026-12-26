@@ -1,6 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+No call site has to change. Three defaults feel different: a slow release
+lands where the fingers were heading (`PinchMorphStyle.releaseProjection`),
+the pinch overlay fades between pictures (`PinchMorphStyle.imageFade`), and
+the grid lands about 0.2 s sooner after a release. Set the first two to
+`Duration.zero` for the behaviour of 0.4.0.
 
 - `package:cupertino_grid/gpu_morph.dart`: `GpuTileMorphEffect`, the
   runtime-shader `TileMorphEffect` that used to live in the unpublished
@@ -34,6 +40,24 @@
   fade runs on time, so it also finishes while the fingers hold still. A
   picture with too few pixels for the tile no longer replaces a sharper
   one the tile already shows.
+- `PinchMorphStyle.releaseProjection` (150 ms): a slow release picks its
+  stop from where the fingers were heading, not from the level at lift-off.
+  The release velocity reaches the settle spring with its sign.
+- `PinchMorphStyle.bandAnchor`: `PinchBandAnchor.focalColumn` keeps the
+  pinched photo under the fingers during the gesture. It needs the
+  keep-position landing (`CupertinoGrid.centerFocalOnCommit`). The default
+  stays `PinchBandAnchor.centerScale`.
+- A pinch on a trackpad changes the density, on macOS and on an iPad with a
+  trackpad. A two-finger trackpad scroll still scrolls.
+- The settle ends about 420 ms after a release instead of 620 ms. The grid
+  takes taps and scrolls as soon as it has landed, while the overlay still
+  fades, and none while it is still gliding.
+- `onVisibleItemsChanged` is reported after the frame that painted the set,
+  so the callback may call `setState`.
+- A page appended to a keyed grid looks up section labels for the new items
+  only, not for the whole library again.
+- Fix: flow images that finished after the overlay was gone are freed.
+- `doc/zoom_theory.md` derives where every cell goes in a transition.
 
 ## 0.4.0
 
