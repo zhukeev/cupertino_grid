@@ -1071,6 +1071,7 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
         onSlotsNeeded: _onOverlaySlotsNeeded,
         onVisibleItemsChanged: widget.onVisibleItemsChanged,
         style: widget.style,
+        devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
         children: [
           if (header != null) _OverlaySlot.header(key: const ValueKey('header'), child: header),
           for (final index in _overlayTiles)

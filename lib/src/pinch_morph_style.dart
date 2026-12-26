@@ -38,7 +38,8 @@ enum PinchBandAnchor {
 ///   [flickStaleDuration], [releaseProjection] — how the settle lands and how flicks commit.
 /// - Edge squeezes: [minEdgeSqueeze], [edgeSqueezeGain], [edgeRefractory] —
 ///   the rubber-band a pinch at the densest stop gets.
-/// - Overlay dressing: [pillExtent], [pillGap], [stickyImageBytes].
+/// - Overlay dressing: [pillExtent], [pillGap], [stickyImageBytes],
+///   [imageFade].
 @immutable
 final class PinchMorphStyle {
   /// Creates the style with iOS-Photos defaults, or overrides per knob.
@@ -66,6 +67,7 @@ final class PinchMorphStyle {
     this.pillExtent = 26.0,
     this.pillGap = 4.0,
     this.stickyImageBytes = 48 * 1024 * 1024,
+    this.imageFade = const Duration(milliseconds: 160),
   }) : assert(reflowWindow > 0 && reflowWindow <= 1, 'reflowWindow is a share of an interval: 0 < x <= 1'),
        assert(crossfadeEase > 0, 'crossfadeEase is an exponent: x > 0'),
        assert(coverageBlendSpan > 0, 'coverageBlendSpan divides into the blend: x > 0'),
@@ -175,4 +177,12 @@ final class PinchMorphStyle {
   /// evict once past this. ~48 MB keeps every warmed thumbnail of a
   /// mid-size library.
   final int stickyImageBytes;
+
+  /// How long an overlay tile takes to change from the placeholder tint, or
+  /// from a picture too small for it, to a better one that
+  /// [CupertinoGrid.overlayImageFor] returned. It runs on time, so it also
+  /// finishes while the fingers hold still. A tile never changes to a
+  /// picture with too few pixels when it already shows a sharper one.
+  /// [Duration.zero] swaps the pictures at once.
+  final Duration imageFade;
 }

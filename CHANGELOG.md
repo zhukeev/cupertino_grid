@@ -27,6 +27,13 @@
   opacity too, so every built tile carried a second layer for as long as
   it lived. The animation paints the same; the layer is there only while
   a tile is partly transparent.
+- The pinch overlay changes pictures smoothly, and only for the better.
+  When `overlayImageFor` returns a sharper picture for a tile that showed
+  the placeholder tint or a small preview, the new one fades in over
+  `PinchMorphStyle.imageFade` (160 ms; `Duration.zero` swaps at once). The
+  fade runs on time, so it also finishes while the fingers hold still. A
+  picture with too few pixels for the tile no longer replaces a sharper
+  one the tile already shows.
 
 ## 0.4.0
 

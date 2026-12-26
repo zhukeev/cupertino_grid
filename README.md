@@ -266,6 +266,7 @@ Invalid values assert at construction.
 | `pillExtent`                | `26`      | Section-pill band height in the overlay (taller = clip).  |
 | `pillGap`                   | `4`       | Vertical gap between a pill and its tile band.            |
 | `stickyImageBytes`          | `48 MB`   | Byte cap on decoded images the overlay retains.           |
+| `imageFade`                 | `160 ms`  | Change to a better picture mid-pinch; zero = at once.     |
 
 ```dart
 CupertinoGrid(

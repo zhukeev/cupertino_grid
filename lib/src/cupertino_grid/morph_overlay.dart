@@ -113,6 +113,7 @@ final class _MorphOverlay extends MultiChildRenderObjectWidget {
     required this.onSlotsNeeded,
     required this.onVisibleItemsChanged,
     required this.style,
+    required this.devicePixelRatio,
     required super.children,
   });
 
@@ -133,8 +134,11 @@ final class _MorphOverlay extends MultiChildRenderObjectWidget {
   /// priority set an image cache should serve first.
   final void Function(Set<int> indices)? onVisibleItemsChanged;
 
-  /// Morph tuning — pills and the sticky-image cache read it.
+  /// Morph tuning — pills, the sticky-image cache and the image fade read it.
   final PinchMorphStyle style;
+
+  /// Turns a tile's logical `targetSize` into the pixels it can show.
+  final double devicePixelRatio;
 
   @override
   _RenderMorphOverlay createRenderObject(BuildContext context) => _RenderMorphOverlay(
@@ -149,6 +153,7 @@ final class _MorphOverlay extends MultiChildRenderObjectWidget {
     onSlotsNeeded: onSlotsNeeded,
     onVisibleItemsChanged: onVisibleItemsChanged,
     style: style,
+    devicePixelRatio: devicePixelRatio,
   );
 
   @override
@@ -164,7 +169,8 @@ final class _MorphOverlay extends MultiChildRenderObjectWidget {
       ..tileEffect = tileEffect
       ..onSlotsNeeded = onSlotsNeeded
       ..onVisibleItemsChanged = onVisibleItemsChanged
-      ..style = style;
+      ..style = style
+      ..devicePixelRatio = devicePixelRatio;
   }
 }
 
@@ -176,13 +182,19 @@ final class _OverlayPaintOp {
   /// A decoded-image tile. With [morphFrom] set the op is the arriving half
   /// of a swap pair and paints the pair morph [morphFrom]→[image] at its
   /// opacity, along the flow field keyed [swapKey].
-  _OverlayPaintOp.image(MorphTile tile, ui.Image this.image, this.debugColor, {this.morphFrom, this.swapKey})
-    : assert((morphFrom == null) == (swapKey == null)),
-      child = null,
-      rect = tile.rect,
-      opacity = tile.opacity,
-      onNextScreen = tile.onNextScreen,
-      arriving = tile.arriving;
+  _OverlayPaintOp.image(
+    MorphTile tile,
+    ui.Image this.image,
+    this.debugColor, {
+    this.morphFrom,
+    this.swapKey,
+    this.fade,
+    this.child,
+  }) : assert((morphFrom == null) == (swapKey == null)),
+       rect = tile.rect,
+       opacity = tile.opacity,
+       onNextScreen = tile.onNextScreen,
+       arriving = tile.arriving;
 
   /// A tile with neither a decoded image nor a mounted child.
   _OverlayPaintOp.placeholder(MorphTile tile, this.debugColor)
@@ -192,6 +204,7 @@ final class _OverlayPaintOp {
       opacity = tile.opacity,
       morphFrom = null,
       swapKey = null,
+      fade = null,
       onNextScreen = tile.onNextScreen,
       arriving = tile.arriving;
 
@@ -202,6 +215,7 @@ final class _OverlayPaintOp {
       opacity = tile.opacity.clamp(0.0, 1.0),
       morphFrom = null,
       swapKey = null,
+      fade = null,
       onNextScreen = tile.onNextScreen,
       arriving = tile.arriving;
 
@@ -211,11 +225,15 @@ final class _OverlayPaintOp {
       opacity = opacity.clamp(0.0, 1.0),
       morphFrom = null,
       swapKey = null,
+      fade = null,
       debugColor = null,
       onNextScreen = false,
       arriving = false;
 
   final ui.Image? image;
+
+  /// The mounted widget of a tile or pill. Next to an [image] it is the
+  /// widget the picture fades in over.
   final RenderBox? child;
   final Rect rect;
   final double opacity;
@@ -225,6 +243,9 @@ final class _OverlayPaintOp {
 
   /// `(departingIndex, arrivingIndex)` of a swap pair — set with [morphFrom].
   final (int, int)? swapKey;
+
+  /// The change of picture this tile is in the middle of, if any.
+  final _ImageFade? fade;
   final Color? debugColor;
   final bool onNextScreen;
 
@@ -321,6 +342,95 @@ final class _StickyImageCache {
   static int _sizeOf(ui.Image image) => image.width * image.height * _bytesPerPixel;
 }
 
+/// One tile's change from what it showed to a better picture.
+final class _ImageFade {
+  _ImageFade(this.from, {required this.fromChild});
+
+  /// The picture the tile showed, or null when it showed its widget or the
+  /// placeholder tint. An own handle; valid while [progress] is below 1.
+  final ui.Image? from;
+
+  /// Whether the tile showed its mounted widget.
+  final bool fromChild;
+
+  Duration? _start;
+
+  /// 0 — only [from] shows; 1 — only the new picture does.
+  double progress = 0;
+}
+
+/// The picture changes running in the overlay, per item index. They run on
+/// frame time, not on the morph level, so a tile finishes its change while
+/// the fingers hold still.
+///
+/// Invariant: every [_ImageFade.from] is a clone this class owns, disposed
+/// when its fade ends or in [clear]. Ops may still hold an ended fade: at
+/// progress 1 paint never touches `from`.
+final class _ImageFades {
+  _ImageFades({required this.onTick, required this.onReleased});
+
+  /// Called on every frame a fade moved.
+  final void Function() onTick;
+
+  /// Called when a fade ended that had held back a newer picture.
+  final void Function() onReleased;
+
+  final _fades = <int, _ImageFade>{};
+  final _heldBack = <int>{};
+  Duration duration = Duration.zero;
+  int? _frameCallback;
+
+  _ImageFade? operator [](int index) => _fades[index];
+
+  /// Starts the change of [index] away from [from]; without one, from the
+  /// tile's widget ([fromChild]) or the placeholder tint.
+  void start(int index, {ui.Image? from, bool fromChild = false}) {
+    if (duration <= Duration.zero) return;
+    assert(!_fades.containsKey(index), 'one change at a time per tile');
+    _fades[index] = _ImageFade(from?.clone(), fromChild: fromChild);
+    _schedule();
+  }
+
+  /// Notes that a picture for [index] waits for the running fade to end.
+  void holdBack(int index) => _heldBack.add(index);
+
+  void clear() {
+    for (final fade in _fades.values) {
+      _end(fade);
+    }
+    _fades.clear();
+    _heldBack.clear();
+    final callback = _frameCallback;
+    if (callback != null) SchedulerBinding.instance.cancelFrameCallbackWithId(callback);
+    _frameCallback = null;
+  }
+
+  void _schedule() => _frameCallback ??= SchedulerBinding.instance.scheduleFrameCallback(_tick);
+
+  void _tick(Duration now) {
+    _frameCallback = null;
+    var released = false;
+    _fades.removeWhere((index, fade) {
+      final elapsed = now - (fade._start ??= now);
+      if (elapsed < duration) {
+        fade.progress = elapsed.inMicroseconds / duration.inMicroseconds;
+        return false;
+      }
+      _end(fade);
+      released |= _heldBack.remove(index);
+      return true;
+    });
+    if (_fades.isNotEmpty) _schedule();
+    onTick();
+    if (released) onReleased();
+  }
+
+  static void _end(_ImageFade fade) {
+    fade.progress = 1;
+    fade.from?.dispose();
+  }
+}
+
 /// Block-matched A→B displacement fields for swap pairs, keyed
 /// `(departingIndex, arrivingIndex)` — a record, so building the key per
 /// paired op each frame allocates no string. Each is computed once per pair
@@ -405,6 +515,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   _RenderMorphOverlay({
     required PinchMorph morph,
     required PinchMorphStyle style,
+    required this.devicePixelRatio,
     required Set<int> sectionStarts,
     required Color background,
     required Color missingTile,
@@ -425,6 +536,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
        _tileEffect = tileEffect {
     _backgroundPaint.color = background;
     _missingTilePaint.color = missingTile;
+    _fades.duration = style.imageFade;
   }
 
   PinchMorph _morph;
@@ -435,10 +547,14 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   set style(PinchMorphStyle value) {
     if (identical(_style, value)) return;
     _style = value;
+    _fades.duration = value.imageFade;
     // pillExtent/pillGap feed performLayout — a style swap is a relayout,
     // not just a repaint.
     markNeedsLayout();
   }
+
+  /// Read when a new picture arrives, so a change needs no layout.
+  double devicePixelRatio;
 
   PinchMorph get morph => _morph;
   set morph(PinchMorph value) {
@@ -548,6 +664,13 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   /// Last decoded image painted per index, ~[style.stickyImageBytes] retained.
   final _sticky = _StickyImageCache();
 
+  /// Tiles changing to a better picture right now.
+  late final _fades = _ImageFades(onTick: markNeedsPaint, onReleased: markNeedsLayout);
+
+  /// Tiles the last layout painted through their mounted widget.
+  var _shownByChild = <int>{};
+  var _scratchByChild = <int>{};
+
   /// Flow fields of the current swap pairs.
   late final _flows = _FlowFieldCache(markNeedsLayout);
 
@@ -565,6 +688,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   final _scratchUsed = <RenderBox>{};
   final _scratchTinted = <(int, int)>{};
   final _scratchUnpainted = <int>{};
+  final _scratchLargest = <int, int>{};
   final _scratchSortedPills = <MorphPill>[];
 
   final _backgroundPaint = Paint();
@@ -586,6 +710,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
     _morph.removeListener(markNeedsLayout);
     _imagesInvalidated?.removeListener(markNeedsLayout);
     _sticky.retireAll();
+    _fades.clear();
     _dropImageOps();
     _flows.clear();
     // Scratch maps hold child boxes between layouts — release them.
@@ -598,6 +723,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   @override
   void dispose() {
     _sticky.retireAll();
+    _fades.clear();
     _dropImageOps();
     _flows.clear();
     super.dispose();
@@ -633,7 +759,11 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
     _headerChild = null;
     if (_morph.stops.isEmpty || _morph.itemCount == 0) return;
 
-    if (_sticky.resetForEpoch(_morph.itemEpoch)) _missStreaks.clear();
+    if (_sticky.resetForEpoch(_morph.itemEpoch)) {
+      _missStreaks.clear();
+      _shownByChild.clear();
+      _fades.clear();
+    }
 
     final frame = _morph.frame(_sectionStarts.contains);
     _reportVisibleItems();
@@ -695,6 +825,14 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
     _scratchUsed.clear();
     _scratchTinted.clear();
     _scratchUnpainted.clear();
+    _scratchByChild.clear();
+    _scratchLargest.clear();
+    if (_imageFor != null) {
+      for (final tile in tiles) {
+        final known = _scratchLargest[tile.index];
+        if (known == null || known < tile.targetSize) _scratchLargest[tile.index] = tile.targetSize;
+      }
+    }
     final mountStreak = _imageFor == null ? 1 : _mountStreak;
     for (final tile in tiles) {
       // Degenerate geometry would reach the canvas as NaN — an engine-side
@@ -707,11 +845,9 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
       // provider stream may complete synchronously and run a cache
       // eviction). When the provider lapses, the last image it gave this
       // index repaints rather than dropping to a placeholder.
-      final image = provided != null
-          ? _sticky.remember(tile.index, provided, budget: style.stickyImageBytes, visible: _morph.visibleIndices)
-          : _sticky[tile.index];
+      final image = provided != null ? _bestImage(tile, provided) : _sticky[tile.index];
       if (image != null) {
-        _addImageOp(tile, image, debugColor);
+        _addImageOp(tile, image, debugColor, scrollBy);
         continue;
       }
       final child = _scratchTiles[tile.index];
@@ -721,6 +857,49 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
         _addChildOp(tile, child, debugColor, scrollBy);
       }
     }
+    final shown = _shownByChild;
+    _shownByChild = _scratchByChild;
+    _scratchByChild = shown;
+  }
+
+  /// The picture [tile] shows now that the provider answered [provided]: the
+  /// new one, or the one already on screen when the new one would be a step
+  /// down. Starts the fade when the change would be visible.
+  ///
+  /// Only pixels the tile can show count as better, so an answer sized for
+  /// a smaller tile still replaces a larger one it needs no more — at once,
+  /// because both look the same there. One change runs at a time: a picture
+  /// that lands during a fade is taken when the fade ends.
+  ///
+  /// One item can fill two slots of a frame at two sizes, and the provider
+  /// then answers twice. Both slots share the picture the larger one needs;
+  /// judged by their own sizes they would trade it back and forth.
+  ui.Image _bestImage(MorphTile tile, ui.Image provided) {
+    final index = tile.index;
+    final needed = (_scratchLargest[index] ?? tile.targetSize) * devicePixelRatio;
+    final shown = _sticky[index];
+    var next = provided;
+    if (shown == null) {
+      // A live streak means the last frame painted the tint here. A tile
+      // that showed neither the tint nor its widget is new to the overlay
+      // and has nothing to fade from.
+      final fromChild = _shownByChild.contains(index);
+      if (_fades[index] == null && (fromChild || _missStreaks.containsKey(index))) {
+        _fades.start(index, fromChild: fromChild);
+      }
+    } else if (!shown.isCloneOf(provided)) {
+      final shownSide = math.min(shown.width, shown.height);
+      final nextSide = math.min(provided.width, provided.height);
+      if (nextSide < shownSide && nextSide < needed) {
+        next = shown;
+      } else if (_fades[index] != null) {
+        _fades.holdBack(index);
+        next = shown;
+      } else if (shownSide < needed) {
+        _fades.start(index, from: shown);
+      }
+    }
+    return _sticky.remember(index, next, budget: style.stickyImageBytes, visible: _morph.visibleIndices);
   }
 
   /// The debug heatmap tint for [tile], or null. Tints only while the zoom
@@ -753,7 +932,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   /// stylistic choice, not a physically-real remap. Pairing keys on the slot
   /// offset, not the rect: under the rigid band both name the same pair, but
   /// the slot key survives any per-layer position change.
-  void _addImageOp(MorphTile tile, ui.Image image, Color? debugColor) {
+  void _addImageOp(MorphTile tile, ui.Image image, Color? debugColor, Offset scrollBy) {
     final slot = (tile.columnOffset, tile.rowOffset);
     final departing = _scratchSeen[slot];
     final effect = _tileEffect;
@@ -772,7 +951,10 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
       return;
     }
     if (departing == null) _scratchSeen[slot] = (tile.index, image);
-    _ops.add(_OverlayPaintOp.image(tile, image, debugColor));
+    final fade = _fades[tile.index];
+    final under = fade != null && fade.fromChild ? _scratchTiles[tile.index] : null;
+    if (under != null) _layoutTileChild(tile, under, scrollBy);
+    _ops.add(_OverlayPaintOp.image(tile, image, debugColor, fade: fade, child: under));
   }
 
   /// Adds the placeholder tint for a slot with no decoded image and no
@@ -791,9 +973,14 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   }
 
   void _addChildOp(MorphTile tile, RenderBox child, Color? debugColor, Offset scrollBy) {
+    _layoutTileChild(tile, child, scrollBy);
+    _ops.add(_OverlayPaintOp.tileChild(tile, child, debugColor));
+    _scratchByChild.add(tile.index);
+  }
+
+  void _layoutTileChild(MorphTile tile, RenderBox child, Offset scrollBy) {
     child.layout(BoxConstraints.tight(tile.rect.size), parentUsesSize: true);
     (child.parentData! as _OverlayChildData).offset = tile.rect.topLeft + scrollBy;
-    _ops.add(_OverlayPaintOp.tileChild(tile, child, debugColor));
     _scratchUsed.add(child);
   }
 
@@ -925,6 +1112,11 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
           final image = op.image;
           if (image != null) {
             if (dst.isFinite && !dst.isEmpty) {
+              final fade = op.fade;
+              final under = op.child;
+              if (fade != null && under != null && fade.progress < 1) {
+                _paintOpChild(ctx, under, dst.topLeft, _alphaUnder(op));
+              }
               _paintTileImage(ctx.canvas, image, dst, op);
             }
           } else {
@@ -934,21 +1126,8 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
               if (dst.isFinite && !dst.isEmpty) {
                 ctx.canvas.drawRect(dst, _missingTilePaint..color = _missingTile.withValues(alpha: op.opacity));
               }
-            } else if (child.attached) {
-              // A child detached mid-frame (slot churn) must not be painted —
-              // paintChild on a detached render is undefined behaviour.
-              // Position from the op's own rect, not the child's parentData —
-              // the helical remap can emit one index at two slots (departing
-              // at one, arriving at another), so the same child paints at each
-              // rect with each op's own opacity.
-              final at = off + op.rect.topLeft - Offset(0, _clipTop);
-              if (at.isFinite) {
-                if (op.opacity < 0.999) {
-                  ctx.pushOpacity(at, (op.opacity * 255).round(), (c, o) => c.paintChild(child, o));
-                } else {
-                  ctx.paintChild(child, at);
-                }
-              }
+            } else {
+              _paintOpChild(ctx, child, dst.topLeft, op.opacity);
             }
           }
           // Debug heatmap — a translucent tint over the real tile: the focal
@@ -969,6 +1148,32 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
     if (header != null) {
       context.paintChild(header, offset + (header.parentData! as _OverlayChildData).offset);
     }
+  }
+
+  /// Paints a mounted [child] at [at]. The position comes from the op's own
+  /// rect, not the child's parentData — the helical remap can emit one index
+  /// at two slots (departing at one, arriving at another), so the same child
+  /// paints at each rect with each op's own opacity.
+  void _paintOpChild(PaintingContext context, RenderBox child, Offset at, double opacity) {
+    // A child detached mid-frame (slot churn) must not be painted —
+    // paintChild on a detached render is undefined behaviour.
+    if (!child.attached || !at.isFinite) return;
+    if (opacity < 0.999) {
+      context.pushOpacity(at, (opacity * 255).round(), (c, o) => c.paintChild(child, o));
+    } else {
+      context.paintChild(child, at);
+    }
+  }
+
+  /// The new picture's own alpha during [op]'s change.
+  static double _alphaOver(_OverlayPaintOp op) => op.opacity.clamp(0.0, 1.0) * (op.fade?.progress ?? 1);
+
+  /// The alpha of what [op]'s new picture is drawn over: it leaves the old
+  /// content exactly the rest of the tile's opacity, so a tile that is
+  /// itself fading in does not get denser during the change.
+  static double _alphaUnder(_OverlayPaintOp op) {
+    final over = _alphaOver(op);
+    return over < 1 ? (op.opacity.clamp(0.0, 1.0) - over) / (1 - over) : 0;
   }
 
   /// Debug-paint tint for [tile]'s slot — a translucent heatmap radiating
@@ -994,11 +1199,20 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   /// With [tileEffect] the tile goes through the shader: swap pairs
   /// (op.morphFrom set) morph morphFrom→[image] along the block-matched field,
   /// lone tiles get the focal warp + dissolve. Fallback without the effect
-  /// is a plain cover-fit draw. The pair-carrying op is the second image
+  /// is a plain cover-fit draw. A tile in the middle of a picture change
+  /// (op.fade) draws the old picture under the new one; a swap pair does
+  /// not, it is a blend already. The pair-carrying op is the second image
   /// op at its rect — always the arriving photo — so the morph runs
   /// departing→arriving in both pinch directions.
   void _paintTileImage(Canvas canvas, ui.Image image, Rect dst, _OverlayPaintOp op) {
     final effect = _morph.level != _morph.startStop ? _tileEffect : null;
+    final fade = op.fade;
+    final fading = fade != null && fade.progress < 1;
+    final from = fading ? fade.from : null;
+    final over = _alphaOver(op);
+    if (fading && from == null && op.child == null) {
+      canvas.drawRect(dst, _missingTilePaint..color = _missingTile.withValues(alpha: _alphaUnder(op)));
+    }
     if (effect != null) {
       // Interval progress (0..1 within the current stop crossing) and the
       // pinch focal in tile-local UV — the effect clamps focal to 0..1, so
@@ -1030,15 +1244,27 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
       // deforms rigid coverage, and off-window arrivals are new
       // territory that slides in undeformed.
       if (op.onNextScreen && (_morph.level < _morph.startStop || op.arriving)) {
-        effect.paint(canvas, image: image, rect: dst, progress: _morph.interval.$2, focal: focal, opacity: op.opacity);
+        final progress = _morph.interval.$2;
+        // The effect reads opacity as a dissolve threshold, so the old
+        // picture keeps the full value and the new one dissolves over it.
+        if (from != null) {
+          effect.paint(canvas, image: from, rect: dst, progress: progress, focal: focal, opacity: op.opacity);
+        }
+        effect.paint(canvas, image: image, rect: dst, progress: progress, focal: focal, opacity: over);
         return;
       }
     }
+    if (from != null) _drawCover(canvas, from, dst, _alphaUnder(op));
+    // The first frame of a change shows the old picture alone.
+    if (over * 255 >= 0.5) _drawCover(canvas, image, dst, over);
+  }
+
+  void _drawCover(Canvas canvas, ui.Image image, Rect dst, double opacity) {
     final srcSize = Size(image.width.toDouble(), image.height.toDouble());
     final fitted = applyBoxFit(BoxFit.cover, srcSize, dst.size);
     final src = Alignment.center.inscribe(fitted.source, Offset.zero & srcSize);
     _imagePaint
-      ..color = Colors.white.withValues(alpha: op.opacity.clamp(0.0, 1.0))
+      ..color = Colors.white.withValues(alpha: opacity)
       ..filterQuality = FilterQuality.low
       ..imageFilter = null;
     canvas.drawImageRect(image, src, dst, _imagePaint);
