@@ -51,6 +51,7 @@ final class PinchMorphStyle {
   const PinchMorphStyle({
     this.reflowWindow = 0.25,
     this.crossfadeEase = 2.0,
+    this.photoSwapDuration = Duration.zero,
     this.coverageBlendSpan = 0.45,
     this.levelSmoothing = 0.03,
     this.rubberBand = 1.0,
@@ -94,6 +95,15 @@ final class PinchMorphStyle {
   /// Crossfade completion curve exponent — above 1 the photo swap resolves
   /// early in the reflow window so blends don't linger near a stop.
   final double crossfadeEase;
+
+  /// How long the photo swap takes when it runs on time instead of on the
+  /// fingers. [Duration.zero] (the default) ties it to the pinch: fingers
+  /// held still inside the reflow window hold both photos half blended.
+  /// Above zero the swap starts when the pinch passes the middle between
+  /// two stops and always runs to its end; turning back past the middle
+  /// reverses it. The sizes and positions of the cells still follow the
+  /// fingers, and [crossfadeEase] does not apply.
+  final Duration photoSwapDuration;
 
   /// Share of the interval past the coverage crossing over which the
   /// coverage push eases in (one-sided: 0 at the crossing, 1 this far into

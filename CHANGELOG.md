@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `PinchMorphStyle.photoSwapDuration` (opt-in, default `Duration.zero`): the
+  photos of two densities change over on time once the pinch passes the
+  middle, instead of following the fingers. Fingers held still no longer
+  hold two photos half blended. Cell sizes and positions still follow the
+  pinch.
+
 ## 0.5.0
 
 No call site has to change. Three defaults feel different: a slow release

@@ -163,6 +163,27 @@ final class PinchMorph extends ChangeNotifier {
   /// re-injects a down-then-up dip on release.
   final _SettleGlide _settleGlide = _SettleGlide();
 
+  /// Photo swap position driven from outside the pinch: 0 shows the sparser
+  /// stop's photos, 1 the denser stop's. Null (the default) derives it from
+  /// [level]. See [PinchMorphStyle.photoSwapDuration].
+  double? get timedSwap => _timedSwap;
+  double? _timedSwap;
+  set timedSwap(double? value) {
+    assert(value == null || (value >= 0 && value <= 1), 'timedSwap must be in 0..1, got $value');
+    if (value == _timedSwap) return;
+    _timedSwap = value;
+    notifyListeners();
+  }
+
+  /// Keeps a timed swap inside what the ends of an interval allow: a stop
+  /// shows only its own photos, however little time the swap has had.
+  static double _boundSwap(double progress, double swap) {
+    const ease = 0.12;
+    final most = _smoothstep((progress - _boundaryBand) / ease);
+    final least = _smoothstep((progress - (1 - _boundaryBand - ease)) / ease);
+    return swap.clamp(least, most);
+  }
+
   /// Starts a pinch: stamps the geometry every frame derives from.
   ///
   /// [focalFraction] is the pinch point inside the focal cell (cell units,
@@ -251,6 +272,7 @@ final class PinchMorph extends ChangeNotifier {
     this.headerOrigin = headerOrigin;
     this.viewport = viewport;
     level = startStop.toDouble();
+    _timedSwap = null;
     overscale = 1;
     pin = 1;
     _gestureLevel = level;
@@ -821,7 +843,10 @@ final class PinchMorph extends ChangeNotifier {
     // arriving photo in from the start of the gesture, the early-
     // replacement artifact the next-screen gating exists to prevent.
     final reflowCrossfade = _midpointRamp(progress, style.reflowWindow);
-    final crossfade = zoomIn
+    final swap = _timedSwap;
+    final crossfade = swap != null
+        ? _boundSwap(progress, swap)
+        : zoomIn
         ? math.pow(reflowCrossfade, style.crossfadeEase).toDouble()
         : 1 - math.pow(1 - reflowCrossfade, style.crossfadeEase).toDouble();
 

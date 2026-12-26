@@ -252,6 +252,7 @@ Invalid values assert at construction.
 | --------------------------- | --------- | --------------------------------------------------------- |
 | `reflowWindow`              | `0.25`    | Share of an interval that slides/morphs vs. stays rigid.  |
 | `crossfadeEase`             | `2.0`     | How early the photo swap resolves inside the window.      |
+| `photoSwapDuration`         | `0 ms`    | Runs the photo swap on time; zero ties it to the pinch.   |
 | `coverageBlendSpan`         | `0.45`    | How gradually the edge-coverage push eases in.            |
 | `levelSmoothing`            | `0.03`    | Low-pass (seconds) on the pinch level — `0` = raw.        |
 | `rubberBand`                | `1.0`     | Overscale stretch response: 1 tracks the pinch exactly.   |
