@@ -33,6 +33,14 @@ final class _TwoFingerScaleGestureRecognizer extends OneSequenceGestureRecognize
   bool _active = false;
   VelocityTracker? _tracker;
 
+  /// The trackpad pointer of a pan/zoom gesture. A trackpad pinch is one
+  /// pointer carrying a cumulative scale, not two touches, and a
+  /// two-finger trackpad scroll sends the same events at scale 1 — so it
+  /// engages only once the scale leaves 1 by [_trackpadScaleSlop].
+  int? _panZoomPointer;
+  double _panZoomStartScale = 1;
+  static const double _trackpadScaleSlop = 0.04;
+
   Offset? get _a => _positions[_pairA];
   Offset? get _b => _positions[_pairB];
 
@@ -59,6 +67,7 @@ final class _TwoFingerScaleGestureRecognizer extends OneSequenceGestureRecognize
     _active = false;
     _pairA = null;
     _pairB = null;
+    _panZoomPointer = null;
     onEnd?.call(ScaleEndDetails(velocity: _tracker?.getVelocity() ?? Velocity.zero));
     _tracker = null;
     resolve(GestureDisposition.rejected);
@@ -93,8 +102,62 @@ final class _TwoFingerScaleGestureRecognizer extends OneSequenceGestureRecognize
   }
 
   @override
+  void addAllowedPointerPanZoom(PointerPanZoomStartEvent event) {
+    // One gesture at a time: a trackpad pinch never joins a touch pinch.
+    if (_active || _panZoomPointer != null) return;
+    startTrackingPointer(event.pointer, event.transform);
+    _panZoomPointer = event.pointer;
+    _initialFocal = event.position;
+  }
+
+  void _handlePanZoom(PointerEvent event) {
+    if (event is PointerPanZoomUpdateEvent) {
+      final focal = event.position + event.pan;
+      if (!_active) {
+        // Undecided: a scroll lets the scroll view win the arena first.
+        if ((event.scale - 1).abs() < _trackpadScaleSlop) return;
+        _active = true;
+        _panZoomStartScale = event.scale;
+        _initialFocal = focal;
+        _tracker = VelocityTracker.withKind(event.kind);
+        resolve(GestureDisposition.accepted);
+        onStart?.call(
+          _PinchStartDetails(
+            pointerCount: 2,
+            localFocalPoint: event.localPosition + event.localPan,
+            focalPoint: focal,
+            pointerPositions: [focal],
+          ),
+        );
+      }
+      _tracker?.addPosition(event.timeStamp, focal);
+      onUpdate?.call(
+        ScaleUpdateDetails(
+          pointerCount: 2,
+          scale: event.scale / _panZoomStartScale,
+          localFocalPoint: event.localPosition + event.localPan,
+          focalPoint: focal,
+          focalPointDelta: focal - _initialFocal,
+          sourceTimeStamp: event.timeStamp,
+        ),
+      );
+    } else if (event is PointerPanZoomEndEvent || event is PointerCancelEvent) {
+      final wasActive = _active;
+      _panZoomPointer = null;
+      stopTrackingPointer(event.pointer);
+      if (wasActive) {
+        _end();
+      } else {
+        resolve(GestureDisposition.rejected);
+      }
+    }
+  }
+
+  @override
   void handleEvent(PointerEvent event) {
-    if (event is PointerMoveEvent && _positions.containsKey(event.pointer)) {
+    if (event.pointer == _panZoomPointer) {
+      _handlePanZoom(event);
+    } else if (event is PointerMoveEvent && _positions.containsKey(event.pointer)) {
       _positions[event.pointer] = event.position;
       if (!_active || !_isPair(event.pointer)) return;
       _tracker?.addPosition(event.timeStamp, event.position);
@@ -125,6 +188,13 @@ final class _TwoFingerScaleGestureRecognizer extends OneSequenceGestureRecognize
     // took the pointer stream away, and keeping it wedged `_positions`
     // past two entries forever — every later pinch stayed at
     // `length != 2` and never engaged.
+    if (pointer == _panZoomPointer) {
+      // The scroll view took the trackpad gesture: it was a scroll.
+      final wasActive = _active;
+      _panZoomPointer = null;
+      if (wasActive) _end();
+      return;
+    }
     final wasPair = _isPair(pointer);
     _positions.remove(pointer);
     if (_active && wasPair) _end();
@@ -140,5 +210,6 @@ final class _TwoFingerScaleGestureRecognizer extends OneSequenceGestureRecognize
     _positions.clear();
     _pairA = null;
     _pairB = null;
+    _panZoomPointer = null;
   }
 }

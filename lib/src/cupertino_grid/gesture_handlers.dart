@@ -7,7 +7,7 @@ part of '../cupertino_grid.dart';
 extension _GestureHandlers on _CupertinoGridState {
   void _onScaleStart(_PinchStartDetails details) {
     final itemCount = widget.itemCount;
-    if (itemCount == 0 || _pinching) return;
+    if (itemCount == 0 || _stage == _PinchStage.tracking) return;
     // A pinch landing mid-settle/mid-fade must not be ignored — between
     // the release spring (~300 ms) and the overlay fade (140 ms) that was
     // ~600 ms of dead gestures after every zoom. The morph is
@@ -94,7 +94,7 @@ extension _GestureHandlers on _CupertinoGridState {
     _lastUpdateLevel = _morph.level;
     _lastUpdateStamp = 0;
     _lastUpdateWall = 0;
-    _pinching = true;
+    _stage = _PinchStage.tracking;
     // A new gesture lands on a firm surface — the previous bounce's
     // rebound has no place in the fresh frame.
     if (_edgeSqueeze.value != 1) {
@@ -171,8 +171,12 @@ extension _GestureHandlers on _CupertinoGridState {
       _overlayTiles.addAll(tileIndices);
       // Keep a mounted slot's first size — the same index flips between
       // under/over roles at the two stops' sizes, and a changed targetSize
-      // reloads the child's thumbnail cubit (gray ↔ blur flicker).
-      for (final tile in _morph.frame(_sectionStartSet().contains).tiles) {
+      // reloads the child's thumbnail cubit (gray ↔ blur flicker). The
+      // request came from the frame the overlay just laid out — read that
+      // one instead of re-running the emitter (on the widget-painted path
+      // this callback fires most frames).
+      final frame = _morph.lastFrame ?? _morph.frame(_sectionStartSet().contains);
+      for (final tile in frame.tiles) {
         _overlayTileSizes.putIfAbsent(tile.index, () => tile.targetSize);
       }
       _overlayPills.addAll(pillSlots);
@@ -180,7 +184,7 @@ extension _GestureHandlers on _CupertinoGridState {
   }
 
   void _onScaleUpdate(ScaleUpdateDetails details) {
-    if (!_pinching) return;
+    if (_stage != _PinchStage.tracking) return;
     // Only the pinch spread drives the morph — moving both fingers together
     // does not pan it.
     final raw = _pinchBaseLogTile + math.log(math.max(details.scale, 1e-3));
@@ -243,8 +247,8 @@ extension _GestureHandlers on _CupertinoGridState {
   }
 
   void _onScaleEnd(ScaleEndDetails details) {
-    if (!_pinching) return;
-    _pinching = false;
+    if (_stage != _PinchStage.tracking) return;
+    _stage = _PinchStage.settling;
     // The commit decision reads the raw level (gesture intent); the
     // displayed, low-passed level is where the settle starts from so the
     // glide stays continuous with what was on screen.
@@ -261,17 +265,21 @@ extension _GestureHandlers on _CupertinoGridState {
     // pixels as the fingers come up — otherwise reads as a reverse flick
     // and bounces a mostly-travelled transition back to the start stop.
     final travel = level - _morph.startStop;
+    final momentum = travel * velocity > 0 ? velocity : 0.0;
+    // Where the fingers were heading: the release level carried on by its
+    // momentum for [PinchMorphStyle.releaseProjection]. A slow release
+    // still moving on lands where it was going, not on whichever stop
+    // happens to be nearer at lift-off.
+    final projected = level + momentum * widget.style.releaseProjection.inMicroseconds / Duration.microsecondsPerSecond;
     final int target;
     if (fraction < 1e-4) {
       target = lower;
-    } else if (travel > 0 && velocity > widget.style.flickVelocity) {
+    } else if (momentum > widget.style.flickVelocity) {
       target = fraction > widget.style.commitThreshold ? lower + 1 : lower;
-    } else if (travel < 0 && velocity < -widget.style.flickVelocity) {
+    } else if (momentum < -widget.style.flickVelocity) {
       target = fraction < 1 - widget.style.commitThreshold ? lower : lower + 1;
     } else {
-      // Slow release, or a flick against the travel direction — land on
-      // the nearer stop.
-      target = fraction < 0.5 ? lower : lower + 1;
+      target = projected.round().clamp(lower, lower + 1);
     }
     final settleStop = target.clamp(0, _morph.stops.length - 1);
     _warmStops([settleStop]);
@@ -295,7 +303,7 @@ extension _GestureHandlers on _CupertinoGridState {
       // The pinch commits to a new density — iOS Photos ticks here.
       unawaited(HapticFeedback.selectionClick());
     }
-    // A reshape that landed mid-gesture (its _syncGrid ran while _pinching
+    // A reshape that landed mid-gesture (its _syncGrid ran while tracking
     // suppressed _retargetSettle) may already have moved the pinched item —
     // re-resolve now so the phase below maps the resolved index, not the
     // stale one.
@@ -349,13 +357,17 @@ extension _GestureHandlers on _CupertinoGridState {
       _finishMorphEarly();
       return;
     }
-    // Preserve release momentum in the normalized settle coordinate. The
-    // spring animates 0→1 regardless of how far the level must travel, so
-    // convert stops/second into progress/second and keep only velocity
-    // directed toward the selected stop. A modest cap prevents a very short
-    // gesture sample from launching the overlay past its landing frame.
+    // Hand the fingers' momentum to the spring in its normalized coordinate
+    // (it animates 0→1 however far the level must travel): stops/second
+    // become progress/second, sign included — a release still drifting
+    // away from the chosen stop eases to a turn instead of reversing on
+    // the spot. Only momentum along the gesture's travel carries; the
+    // lift-off wobble is not intent. Capped so a very short gesture
+    // sample can't fling the overlay past its landing frame.
     final settleDistance = settleStop.toDouble() - _settleFromLevel;
-    final settleVelocity = settleDistance.abs() < 1e-6 ? 0.0 : (velocity / settleDistance).clamp(0.0, 4.0).toDouble();
+    final settleVelocity = settleDistance.abs() < 1e-6
+        ? 0.0
+        : (momentum / settleDistance).clamp(-_maxSettleVelocity, _maxSettleVelocity).toDouble();
     final epoch = _morphEpoch;
     // A completed spring's TickerFuture resolves before _onSettleTick's stall
     // guard can relaunch — the .then below is already scheduled. Gating the
@@ -363,7 +375,7 @@ extension _GestureHandlers on _CupertinoGridState {
     // run commits, so a replayed glide can't re-animate a committed morph.
     final settleRun = _settleRelaunches;
     unawaited(
-      _settle.animateWith(SpringSimulation(widget.style.settleSpring, 0, 1, settleVelocity)).then(
+      _settle.animateWith(_settleSpring(settleVelocity)).then(
         (_) {
           if (mounted && epoch == _morphEpoch && settleRun == _settleRelaunches) _commitMorph(settleStop);
         },
@@ -395,8 +407,14 @@ extension _GestureHandlers on _CupertinoGridState {
     }
     final progress = _settle.value.clamp(0.0, 1.0);
     _lastSettleProgress = progress;
+    // A release drifting away from the target carries the level on past
+    // where the fingers left it before the spring turns it (progress
+    // dips below 0); pin and overscale only ever ease towards rest.
+    final carried = math.min(_settle.value, 1.0);
     _morph.set(
-      level: _settleFromLevel + (_settleTarget - _settleFromLevel) * progress,
+      level: (_settleFromLevel + (_settleTarget - _settleFromLevel) * carried)
+          .clamp(0.0, (_morph.stops.length - 1).toDouble())
+          .toDouble(),
       overscale: math.exp(_settleFromLogOverscale * (1 - progress)),
       pin: _settleFromPin * (1 - progress),
     );
@@ -416,7 +434,7 @@ extension _GestureHandlers on _CupertinoGridState {
     final epoch = _morphEpoch;
     final settleRun = _settleRelaunches;
     unawaited(
-      _settle.animateWith(SpringSimulation(widget.style.settleSpring, 0, 1, 0)).then(
+      _settle.animateWith(_settleSpring(0)).then(
         (_) {
           if (mounted && epoch == _morphEpoch && settleRun == _settleRelaunches) _commitMorph(_settleTarget);
         },
@@ -455,11 +473,15 @@ extension _GestureHandlers on _CupertinoGridState {
       // index is re-resolved through its anchor key — a jump computed on
       // the stale index centered a different cell entirely.
       _jumpToClamped(_commitScroll(stopIndex));
+      // The grid now sits exactly under the overlay's last frame — it can
+      // take taps and scrolls while the overlay fades off it.
+      _rebuild(() => _stage = _PinchStage.revealing);
       unawaited(
         _overlayFade.forward(from: 0).then((_) {
           if (!mounted || epoch != _morphEpoch) return;
           _rebuild(() {
             _morphActive = false;
+            _stage = _PinchStage.idle;
             _overlayTiles.clear();
             _overlayTileSizes.clear();
             _overlayPills.clear();
@@ -491,6 +513,7 @@ extension _GestureHandlers on _CupertinoGridState {
     _jumpToClamped(_lastValidScrollOffset);
     _rebuild(() {
       _morphActive = false;
+      _stage = _PinchStage.idle;
       _overlayTiles.clear();
       _overlayTileSizes.clear();
       _overlayPills.clear();
@@ -498,6 +521,20 @@ extension _GestureHandlers on _CupertinoGridState {
     _lastAnchorIndex = -1;
     _fireAnchor(direction: _lastDirection);
   }
+
+  /// The release spring from progress 0 to 1. Flutter's default tolerance
+  /// (1e-3 on both distance and velocity) keeps a critically damped spring
+  /// "running" for ~620 ms, the last half of it moving well under a pixel,
+  /// and the grid only takes touches again once the commit lands. Ending
+  /// at 0.3 % of the travel with a crawling velocity lands it in ~400 ms;
+  /// the commit snaps the remainder, a fraction of a pixel.
+  SpringSimulation _settleSpring(double velocity) => SpringSimulation(
+    widget.style.settleSpring,
+    0,
+    1,
+    velocity,
+    tolerance: const Tolerance(distance: 0.003, velocity: 0.1),
+  );
 
   /// The pinched cell's painted rect in GLOBAL screen coordinates at
   /// release plus the decode-size hint it was painted at — the launch
@@ -643,7 +680,7 @@ extension _GestureHandlers on _CupertinoGridState {
   /// settle's end and the commit is picked up by [_commitScroll]'s
   /// [_syncFocalIndex] instead.
   void _retargetSettle() {
-    if (!mounted || !_morphActive || _pinching || !_settle.isAnimating) {
+    if (!mounted || !_morphActive || _stage != _PinchStage.settling || !_settle.isAnimating) {
       return;
     }
     final index = _syncFocalIndex();
@@ -678,3 +715,25 @@ extension _GestureHandlers on _CupertinoGridState {
     }
   }
 }
+
+/// Where a pinch is in its life. The overlay ([_CupertinoGridState._morphActive])
+/// is mounted from the first level change in [tracking] to the end of
+/// [revealing].
+enum _PinchStage {
+  /// No pinch, or the last one fully torn down.
+  idle,
+
+  /// Two fingers down; the level follows their spread.
+  tracking,
+
+  /// Fingers up; the spring glides the overlay to the chosen stop. The
+  /// grid under it already has the new density but not its scroll offset.
+  settling,
+
+  /// The grid has landed under the overlay's last frame; the overlay
+  /// fades off it.
+  revealing,
+}
+
+/// Cap on the settle spring's launch velocity, in progress per second.
+const double _maxSettleVelocity = 4.0;

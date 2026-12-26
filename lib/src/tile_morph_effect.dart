@@ -8,10 +8,10 @@ import 'dart:ui' as ui;
 /// `overlayTileEffect: null` (the default) keeps the plain cover-fit draw —
 /// the simple blend look — so the morph effect is strictly opt-in.
 ///
-/// Implementations live outside this package and need not implement this
-/// interface directly: [TileMorphEffect.callbacks] adapts any paint
-/// functions — e.g. `package:image_morph`'s `GpuImageMorphEffect` tear-offs —
-/// so neither library depends on the other. A plain crossfade-style
+/// `package:cupertino_grid/gpu_morph.dart` ships a runtime-shader
+/// implementation, `GpuTileMorphEffect`. Custom effects implement this
+/// interface or adapt plain paint functions through
+/// [TileMorphEffect.callbacks]. A plain crossfade-style
 /// implementation can return `null` from [flowImage] and draw both pair
 /// endpoints with opacity inside [paintPair].
 ///
@@ -25,12 +25,11 @@ abstract interface class TileMorphEffect {
   /// effects defined in packages that do not depend on `cupertino_grid`:
   ///
   /// ```dart
-  /// final gpu = await GpuImageMorphEffect.load();
   /// final effect = TileMorphEffect.callbacks(
-  ///   paint: gpu.paint,
-  ///   paintPair: gpu.paintPair,
-  ///   flowImage: gpu.flowImage,
-  ///   onDispose: gpu.dispose,
+  ///   paint: mine.paint,
+  ///   paintPair: mine.paintPair,
+  ///   flowImage: mine.flowImage,
+  ///   onDispose: mine.dispose,
   /// );
   /// ```
   factory TileMorphEffect.callbacks({
@@ -56,7 +55,8 @@ abstract interface class TileMorphEffect {
   /// crossing) — implementations should be neutral at both endpoints.
   /// [focal] is the pinch focal point in tile-local UV (0..1). [opacity]
   /// is the tile's emitted opacity, consumed however the effect chooses
-  /// (alpha, dissolve threshold, …).
+  /// (alpha, dissolve threshold, …). Never 0: a tile whose opacity rounds
+  /// to zero alpha is not painted at all.
   void paint(
     ui.Canvas canvas, {
     required ui.Image image,

@@ -227,10 +227,10 @@ void main() {
     items = [...items.sublist(0, 45), for (var i = 0; i < 8; i++) 'c$i', ...items.sublist(53)];
     await tester.pumpWidget(_grid(items: items, controller: controller, holdAnchor: false));
     // The commit frame itself — every island cell at final geometry.
-    // NOTE: this frame shows a transient hole where the spliced block
-    // was — keyed children finish relocating one pass after the diff —
-    // which the settled shot below proves clean. That one painted frame
-    // is the only remaining landing artifact this suite documents.
+    // It is pixel-identical to the settled shot below: the committed grid
+    // derives its slot count from the list in the same build, so keyed
+    // children relocate in the diff's own pass. (Under SliverAnimatedGrid
+    // this frame painted a transient hole where the spliced block was.)
     await _snap(tester, 'atomic_landing');
     await tester.pumpAndSettle();
     await _snap(tester, 'atomic_landing_settled');

@@ -1,25 +1,5 @@
 part of '../cupertino_grid.dart';
 
-/// The shortest insert duration that is safe for `AnimatedGrid` internals:
-/// `Duration.zero` resolves `controller.forward()` SYNCHRONOUSLY inside
-/// [SliverAnimatedGridState.insertItem], queuing its cleanup `.then` as a
-/// microtask while the calling task keeps running — a `removeItem` later in
-/// the same task extracts the item from `_incomingItems` first and the
-/// `.then`'s `!` throws (framework `_TypeError` at
-/// `animated_scroll_view.dart:1399`). Any nonzero duration instead resolves
-/// inside the ticker task, where no `removeItem` can interleave between the
-/// resolution and the `.then` drain.
-///
-/// Used for [_applyPhase]'s leading-hole inserts — the only inserts a
-/// same-task `removeItem(0)` can reach (a second [_applyPhase] with a
-/// smaller delta extracts the still-pending hole items). Hole children are
-/// invisible, so the duration changes nothing visually. Visible-item
-/// inserts in [_syncGrid] keep `Duration.zero`: their itemBuilder fades the
-/// tile in, and no same-task removal ever targets a real item's slot —
-/// `removeItem(0)` only reaches the phase holes, and [_syncGrid]'s own
-/// removals always run before its insertions.
-const Duration _kInstantInsertDuration = Duration(milliseconds: 1);
-
 /// Scroll anchoring: keeping the committed grid glued to the same content
 /// across cell-list reshapes (inserts, merges, column changes), scroll
 /// notifications, and the edge-anchor callbacks.
@@ -76,17 +56,16 @@ extension _ScrollAnchor on _CupertinoGridState {
     final delta = next - _phase;
     if (delta == 0) return;
     _phase = next;
-    final grid = _gridKey.currentState;
-    if (grid == null) return;
+    // The slot count follows `_phase` by itself; only in-flight ghosts
+    // need to move with the holes appearing/collapsing at the head.
     if (delta > 0) {
-      for (var i = 0; i < delta; i++) {
-        grid.insertItem(0, duration: _kInstantInsertDuration);
-      }
+      _gridModel.shiftForInsert(0, delta);
     } else {
       for (var i = 0; i < -delta; i++) {
-        grid.removeItem(0, (_, _) => const SizedBox.shrink(), duration: Duration.zero);
+        _gridModel.shiftForRemove(0);
       }
     }
+    _gridModel.structureChanged();
   }
 
   /// Diffs the current item keys against [_syncedKeys] — what the grid last
@@ -115,10 +94,29 @@ extension _ScrollAnchor on _CupertinoGridState {
     }
     _syncedCount = widget.itemCount;
     _syncedVersion = version;
-    final newKeys = [for (var i = 0; i < widget.itemCount; i++) _keyOf(i)];
-    _indexByKey = {for (var i = 0; i < newKeys.length; i++) newKeys[i]: i};
     final oldKeys = _syncedKeys;
+    final newKeys = List<Object?>.generate(widget.itemCount, _keyOf, growable: false);
+    // Pagination is the common resync: the old list survives as an
+    // unchanged prefix. Detect it with plain equality and extend the
+    // key→index map in place — the general diff below hashes every key
+    // into two sets and rebuilds the map, O(n) hashing per page on a
+    // 50k-item library.
+    var appendOnly = newKeys.length >= oldKeys.length;
+    for (var i = 0; appendOnly && i < oldKeys.length; i++) {
+      if (newKeys[i] != oldKeys[i]) appendOnly = false;
+    }
+    if (appendOnly) {
+      // Same last-index-wins result the rebuild below produces.
+      for (var i = oldKeys.length; i < newKeys.length; i++) {
+        _indexByKey[newKeys[i]] = i;
+      }
+    } else {
+      _indexByKey = {for (var i = 0; i < newKeys.length; i++) newKeys[i]: i};
+    }
     _syncedKeys = newKeys;
+    final provenAppend = appendOnly && widget.itemKey != null && newKeys.length > oldKeys.length;
+    _appendedFrom = provenAppend ? oldKeys.length : -1;
+    _appendedTo = provenAppend ? newKeys.length : -1;
     _morph.itemEpoch++;
     // The layout pass below emits the morph frame from LIVE fields:
     // stamping itemCount while focalIndex/phase still resolve against
@@ -127,18 +125,24 @@ extension _ScrollAnchor on _CupertinoGridState {
     // post-land blink). Re-resolve the focal + landing phase in-build;
     // the post-frame retarget only re-aims the settle glide's rest.
     if (_morphActive) _syncFocalIndex();
-    final grid = _gridKey.currentState;
-    if (grid == null) return;
+    // First build: the grid lays the initial list out as-is.
+    if (!_gridModel.attached) return;
 
-    final oldSet = oldKeys.toSet();
-    final newSet = newKeys.toSet();
     final insertions = <int>[];
     final removals = <int>[];
-    for (var i = 0; i < newKeys.length; i++) {
-      if (!oldSet.contains(newKeys[i])) insertions.add(i);
-    }
-    for (var i = 0; i < oldKeys.length; i++) {
-      if (!newSet.contains(oldKeys[i])) removals.add(i);
+    if (appendOnly) {
+      for (var i = oldKeys.length; i < newKeys.length; i++) {
+        insertions.add(i);
+      }
+    } else {
+      final oldSet = oldKeys.toSet();
+      final newSet = newKeys.toSet();
+      for (var i = 0; i < newKeys.length; i++) {
+        if (!oldSet.contains(newKeys[i])) insertions.add(i);
+      }
+      for (var i = 0; i < oldKeys.length; i++) {
+        if (!newSet.contains(oldKeys[i])) removals.add(i);
+      }
     }
     if (insertions.isEmpty && removals.isEmpty) return;
 
@@ -207,22 +211,30 @@ extension _ScrollAnchor on _CupertinoGridState {
     // mirrored layout that is not `index + phase` (runs flip inside their
     // rows). Process in descending slot order so each positional removal
     // leaves the lower slots it still points at untouched.
+    // Every animated change of this sync shares one controller per
+    // direction — the batch, not each item, is the animation unit.
     final diffStop = _currentStop;
+    final animate = widget.changeAnimationDuration > Duration.zero;
+    AnimationController? ghostBatch;
     final removalOrder = [...removals]
       ..sort((a, b) => diffStop.slotOf(b, oldKeys.length).compareTo(diffStop.slotOf(a, oldKeys.length)));
     for (final index in removalOrder) {
+      final slot = diffStop.slotOf(index, oldKeys.length);
+      _gridModel.shiftForRemove(slot);
       final isTailEviction = insertions.isNotEmpty && index == oldKeys.length - 1;
-      grid.removeItem(
-        diffStop.slotOf(index, oldKeys.length),
+      if (!animate || atomicSwap || isTailEviction || instantRemovals.contains(index)) continue;
+      // The removed item keeps its place as a ghost until the batch
+      // fades out, then collapses instantly.
+      ghostBatch ??= _gridModel.controller(widget.changeAnimationDuration, value: 1);
+      _gridModel.addGhost(
+        slot,
         (context, animation) =>
             widget.removedItemBuilder?.call(context, index, animation) ??
             FadeTransition(
               opacity: animation,
               child: ScaleTransition(scale: animation, child: const SizedBox.expand()),
             ),
-        duration: atomicSwap || isTailEviction || instantRemovals.contains(index)
-            ? Duration.zero
-            : widget.changeAnimationDuration,
+        ghostBatch,
       );
     }
     // Appends land below the viewport — animating a whole page is jank.
@@ -234,21 +246,18 @@ extension _ScrollAnchor on _CupertinoGridState {
     final insertionOrder = [...insertions]
       ..sort((a, b) => diffStop.slotOf(a, newKeys.length).compareTo(diffStop.slotOf(b, newKeys.length)));
     var modelLength = oldKeys.length - removals.length + _phase;
+    final fadeIns = <Object?>[];
     for (final index in insertionOrder) {
-      grid.insertItem(
-        diffStop.slotOf(index, newKeys.length).clamp(0, modelLength),
-        // Real tiles animate through the itemBuilder's FadeTransition — a
-        // nonzero duration would paint them translucent until the first
-        // tick, so instant inserts keep Duration.zero. The _incomingItems
-        // race can't reach them: same-task removes only ever target the
-        // leading hole slots (_applyPhase), whose inserts run through
-        // _kInstantInsertDuration.
-        duration: atomicSwap || isPureAppend || instantInsertions.contains(index)
-            ? Duration.zero
-            : widget.changeAnimationDuration,
-      );
+      _gridModel.shiftForInsert(diffStop.slotOf(index, newKeys.length).clamp(0, modelLength));
       modelLength++;
+      if (!animate || atomicSwap || isPureAppend || instantInsertions.contains(index)) continue;
+      fadeIns.add(newKeys[index]);
     }
+    if (ghostBatch != null) _gridModel.runGhosts(ghostBatch);
+    if (fadeIns.isNotEmpty) {
+      _gridModel.runIncoming(_gridModel.controller(widget.changeAnimationDuration), fadeIns);
+    }
+    _gridModel.structureChanged();
 
     if (_morphActive) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _retargetSettle());
@@ -350,16 +359,36 @@ extension _ScrollAnchor on _CupertinoGridState {
         _scrollDriver = GridScrollDriver.ballistic;
       }
     } else if (notification is ScrollEndNotification) {
-      _scrollDriver = GridScrollDriver.idle;
-      final settled = widget.onScrollSettled;
-      if (settled != null && widget.itemCount > 0 && _scrollController.hasClients) {
-        settled(_anchorIndex(), _lastDirection);
+      // A selection drag's edge auto-scroll jumps once per frame, and each
+      // jump is its own start/end pair — hold the session open until the
+      // auto-scroll stops ([_endEdgeScrollSession]) instead of reporting a
+      // "settle" every frame.
+      if (_edgeScrolling) {
+        _scrollDriver = GridScrollDriver.programmatic;
+      } else {
+        _reportScrollSettled();
       }
     }
 
     if (notification is ScrollUpdateNotification || notification is UserScrollNotification) {
       _fireAnchor(direction: _lastDirection);
     }
+  }
+
+  /// Closes a scroll session: the driver goes idle and
+  /// [CupertinoGrid.onScrollSettled] reports where it landed.
+  void _reportScrollSettled() {
+    _scrollDriver = GridScrollDriver.idle;
+    final settled = widget.onScrollSettled;
+    if (settled != null && widget.itemCount > 0 && _scrollController.hasClients) {
+      settled(_anchorIndex(), _lastDirection);
+    }
+  }
+
+  /// The selection drag's edge auto-scroll stopped — the one settle the
+  /// held per-frame jumps add up to.
+  void _endEdgeScrollSession() {
+    if (_scrollDriver == GridScrollDriver.programmatic) _reportScrollSettled();
   }
 
   /// The topmost scrolled row's first item — the anchor edge-anchor

@@ -1,6 +1,5 @@
 part of '../cupertino_grid.dart';
 
-/// Pill geometry shared by the morph overlay's layout pass.
 /// Dark translucent capsule naming a section on dense grids.
 final class _SectionPill extends StatelessWidget {
   const _SectionPill({required this.label, required this.extent});
@@ -38,9 +37,6 @@ final class _OverlayChildData extends ContainerBoxParentData<RenderBox> {
   int pillIndex = -1;
 
   bool isHeader = false;
-
-  /// Per-frame opacity assigned during layout.
-  double opacity = 1;
 }
 
 /// Marks an [_MorphOverlay] child as a tile, section pill or the header so
@@ -98,13 +94,6 @@ final class _OverlaySlot extends ParentDataWidget<_OverlayChildData> {
 /// requests are streak-gated: a slot must stay unpainted for a few layouts
 /// before it lands here, so a decode racing the pointer never pays a mount.
 typedef _OverlaySlotsNeeded = void Function(Set<int> tileIndices, Set<(int, int)> pillSlots);
-
-/// Whether tiles sharing one cell rect flow-morph into each other through
-/// [TileMorphEffect.paintPair]. Co-rect pairs are strangers by
-/// construction (same-photo slots take the stable arm), so the bend melts
-/// one photo into a different photo — a deliberate stylistic choice, not
-/// a physically-real remap. Flip off for plain layered crossfades.
-const kOverlayPairMorph = true;
 
 /// The morph overlay as one render object. Per pinch frame it relayouts —
 /// the frame math, per-child offsets and opacities live in layout, paint
@@ -179,27 +168,238 @@ final class _MorphOverlay extends MultiChildRenderObjectWidget {
   }
 }
 
-/// One paint op of the current frame — a decoded image, a laid-out child,
-/// or a placeholder rect when neither is ready yet, in back-to-front order.
-/// When [morphFrom] or [morphTo] is set the op draws the pair morph
-/// departing→arriving at [morphT] instead of the plain image.
-typedef _OverlayPaintOp = ({
-  ui.Image? image,
-  RenderBox? child,
-  Rect rect,
-  double opacity,
-  ui.Image? morphFrom,
-  ui.Image? morphTo,
-  double? morphT,
-  String? swapKey,
-  Color? debugColor,
-  bool onNextScreen,
+/// One paint op of the current frame, in back-to-front order: a decoded
+/// [image], a laid-out [child], or — neither set — the placeholder tint for
+/// a slot whose content is not ready yet. One allocation per op, like the
+/// record it replaced; the named constructors fill every field per kind.
+final class _OverlayPaintOp {
+  /// A decoded-image tile. With [morphFrom] set the op is the arriving half
+  /// of a swap pair and paints the pair morph [morphFrom]→[image] at its
+  /// opacity, along the flow field keyed [swapKey].
+  _OverlayPaintOp.image(MorphTile tile, ui.Image this.image, this.debugColor, {this.morphFrom, this.swapKey})
+    : assert((morphFrom == null) == (swapKey == null)),
+      child = null,
+      rect = tile.rect,
+      opacity = tile.opacity,
+      onNextScreen = tile.onNextScreen,
+      arriving = tile.arriving;
+
+  /// A tile with neither a decoded image nor a mounted child.
+  _OverlayPaintOp.placeholder(MorphTile tile, this.debugColor)
+    : image = null,
+      child = null,
+      rect = tile.rect,
+      opacity = tile.opacity,
+      morphFrom = null,
+      swapKey = null,
+      onNextScreen = tile.onNextScreen,
+      arriving = tile.arriving;
+
+  /// A tile painted by its mounted widget [child].
+  _OverlayPaintOp.tileChild(MorphTile tile, RenderBox this.child, this.debugColor)
+    : image = null,
+      rect = tile.rect,
+      opacity = tile.opacity.clamp(0.0, 1.0),
+      morphFrom = null,
+      swapKey = null,
+      onNextScreen = tile.onNextScreen,
+      arriving = tile.arriving;
+
+  /// A section pill's mounted [child].
+  _OverlayPaintOp.pill(RenderBox this.child, this.rect, double opacity)
+    : image = null,
+      opacity = opacity.clamp(0.0, 1.0),
+      morphFrom = null,
+      swapKey = null,
+      debugColor = null,
+      onNextScreen = false,
+      arriving = false;
+
+  final ui.Image? image;
+  final RenderBox? child;
+  final Rect rect;
+  final double opacity;
+
+  /// The departing photo of a swap pair — set only on the pair's arriving op.
+  final ui.Image? morphFrom;
+
+  /// `(departingIndex, arrivingIndex)` of a swap pair — set with [morphFrom].
+  final (int, int)? swapKey;
+  final Color? debugColor;
+  final bool onNextScreen;
 
   /// Destination-lattice content — the arriving stop's item at the slot.
   /// Arriving ops may morph in through the tile effect; departing
   /// coverage and stable copies stay rigid.
-  bool arriving,
-});
+  final bool arriving;
+}
+
+/// The overlay's own handle of the last decoded image painted per item
+/// index. [_MorphOverlay.imageFor] can lapse under cache pressure
+/// mid-gesture; repainting the last frame keeps the slot from flashing the
+/// placeholder tint (or remounting a child) for pixels it already showed.
+///
+/// Invariants:
+/// * Every handle in the cache is a clone the cache owns; the byte count is
+///   their decoded size, kept within the budget [remember] is given.
+/// * A handle leaving the cache (eviction, replacement, [retireAll]) is
+///   retired, not disposed: paint ops reference sticky handles directly (no
+///   per-op clone), so it may still be painted this frame. [disposeRetired]
+///   runs at the start of the next layout, after that paint.
+/// * Entries are valid for one item epoch only (see [resetForEpoch]).
+final class _StickyImageCache {
+  final _images = <int, ui.Image>{};
+  int _bytes = 0;
+  int _epoch = -1;
+  final _retired = <ui.Image>[];
+
+  ui.Image? operator [](int index) => _images[index];
+
+  /// Retires every entry when [epoch] differs from the one the cache was
+  /// filled under, and returns whether it did. A resync renumbers every
+  /// index, so a stale hit would repaint the item that USED to sit at an
+  /// index — a one-frame wrong photo — until the real decode lands.
+  bool resetForEpoch(int epoch) {
+    if (epoch == _epoch) return false;
+    retireAll();
+    _epoch = epoch;
+    return true;
+  }
+
+  /// Keeps an owned handle of a just-resolved tile [image] and returns it,
+  /// valid at least until the next [disposeRetired]. Past [budget] bytes the
+  /// oldest entries outside [visible] (the indices the frame paints) evict
+  /// first, so a fast scroll or a random-date jump keeps the screen the user
+  /// is looking at; a visible entry evicts only when every one is visible.
+  ///
+  /// The common case — the provider hands back the image already retained
+  /// for this index — only bumps the entry's recency: no clone, no dispose,
+  /// no budget walk.
+  ui.Image remember(int index, ui.Image image, {required int budget, required Set<int> visible}) {
+    final previous = _images.remove(index);
+    if (previous != null && previous.isCloneOf(image)) {
+      _images[index] = previous;
+      return previous;
+    }
+    if (previous != null) _retire(previous);
+    final clone = image.clone();
+    _images[index] = clone;
+    _bytes += _sizeOf(clone);
+    while (_bytes > budget && _images.isNotEmpty) {
+      var evictKey = _images.keys.first;
+      for (final k in _images.keys) {
+        if (!visible.contains(k)) {
+          evictKey = k;
+          break;
+        }
+      }
+      _retire(_images.remove(evictKey)!);
+    }
+    return clone;
+  }
+
+  /// Retires every entry.
+  void retireAll() {
+    _retired.addAll(_images.values);
+    _images.clear();
+    _bytes = 0;
+  }
+
+  /// Disposes the handles retired since the last call.
+  void disposeRetired() {
+    for (final image in _retired) {
+      image.dispose();
+    }
+    _retired.clear();
+  }
+
+  void _retire(ui.Image image) {
+    _bytes -= _sizeOf(image);
+    _retired.add(image);
+  }
+
+  static int _sizeOf(ui.Image image) => image.width * image.height * _bytesPerPixel;
+}
+
+/// Block-matched A→B displacement fields for swap pairs, keyed
+/// `(departingIndex, arrivingIndex)` — a record, so building the key per
+/// paired op each frame allocates no string. Each is computed once per pair
+/// on an isolate through [TileMorphEffect.flowImage] and then sampled by the
+/// pair-morph shader. Tiny (24×24) textures.
+///
+/// Invariant: the cache owns every field it holds and disposes them in
+/// [clear]. A compute still in flight at [clear] belongs to a dead
+/// generation — its field is disposed on arrival and never stored, and the
+/// owner is not called back.
+final class _FlowFieldCache {
+  _FlowFieldCache(this._onLanded);
+
+  /// Called when a field lands — the owner relayouts, because op-build is
+  /// where queued pairs retry: without it the pairs that lost the
+  /// concurrency cap never reschedule once the pointer holds still
+  /// mid-window.
+  final void Function() _onLanded;
+
+  final _fields = <(int, int), ui.Image>{};
+  final _pending = <(int, int)>{};
+  int _generation = 0;
+
+  /// In-flight computes — a swap burst queues instead of spawning a fresh
+  /// isolate per pair at once; skipped pairs retry next frame.
+  static const _maxInFlight = 6;
+
+  ui.Image? operator []((int, int) key) => _fields[key];
+
+  /// Kicks off the field for a just-discovered swap pair — the pair morphs
+  /// with it on later frames; until it lands the shader falls back to a
+  /// two-texture blend. Cloned handles keep the sources alive across the
+  /// async gap — the provider may evict its own copies before toByteData
+  /// runs, which would throw and leave the pair on the blend fallback for
+  /// the whole swap.
+  void ensure((int, int) key, ui.Image from, ui.Image to, TileMorphEffect effect) {
+    if (_fields.containsKey(key) || _pending.length >= _maxInFlight || !_pending.add(key)) {
+      return;
+    }
+    final generation = _generation;
+    final fromClone = from.clone();
+    final toClone = to.clone();
+    unawaited(
+      effect
+          .flowImage(fromClone, toClone)
+          .then(
+            (flow) {
+              fromClone.dispose();
+              toClone.dispose();
+              if (generation != _generation) {
+                flow?.dispose();
+                return;
+              }
+              _pending.remove(key);
+              if (flow != null) {
+                _fields[key] = flow;
+                _onLanded();
+              }
+            },
+            onError: (Object e) {
+              debugPrint('flow compute failed: $e');
+              fromClone.dispose();
+              toClone.dispose();
+              if (generation == _generation) _pending.remove(key);
+            },
+          ),
+    );
+  }
+
+  /// Disposes every field and orphans the computes in flight.
+  void clear() {
+    for (final field in _fields.values) {
+      field.dispose();
+    }
+    _fields.clear();
+    _pending.clear();
+    _generation++;
+  }
+}
 
 final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixin<RenderBox, _OverlayChildData> {
   _RenderMorphOverlay({
@@ -329,7 +529,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   /// matures never pays a widget mount. The streak doubles as the
   /// miss's retry budget: while any miss sits below [_missRetryLayouts]
   /// the overlay keeps scheduling one follow-up layout per frame (see
-  /// [performLayout]).
+  /// [_settleMissStreaks]).
   final _missStreaks = <int, int>{};
 
   /// Layouts an unpainted slot waits before the widget layer mounts a
@@ -345,34 +545,27 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   /// gaps; a permanently absent tile doesn't burn a layout per frame.
   static const _missRetryLayouts = 45;
 
-  /// Last decoded image painted per slot — [imageFor] can lapse under
-  /// cache pressure mid-gesture, and repainting the last frame keeps the
-  /// slot from flashing the placeholder tint (or remounting a child) for
-  /// pixels it already showed. Cloned handles, ~[style.stickyImageBytes] retained.
-  final _lastImages = <int, ui.Image>{};
-  int _lastImageBytes = 0;
+  /// Last decoded image painted per index, ~[style.stickyImageBytes] retained.
+  final _sticky = _StickyImageCache();
 
-  /// The item epoch the sticky cache was filled under. A resync renumbers
-  /// every index, so a stale hit repaints the item that USED to sit at an
-  /// index — a one-frame wrong photo — until the real decode lands.
-  int _stickyEpoch = -1;
-
-  /// Block-matched A→B displacement fields for paired swap ops, keyed
-  /// 'departingIndex>arrivingIndex'. Computed once per pair on an isolate,
-  /// then sampled by the pair-morph shader path. Tiny (24×24) textures.
-  final _flowFields = <String, ui.Image>{};
-  final _flowPending = <String>{};
-
-  /// Indices the last emitted frame paints — the engine's live
-  /// [PinchMorph.visibleIndices], maintained inside `frame()`. Sticky
-  /// retention protects these: off-screen entries evict before on-screen
-  /// ones regardless of arrival order, so a fast scroll or a random-date
-  /// jump keeps the screen the user is looking at.
-  Set<int> get _visibleIndices => _morph.visibleIndices;
+  /// Flow fields of the current swap pairs.
+  late final _flows = _FlowFieldCache(markNeedsLayout);
 
   /// The visible-index set last reported through [onVisibleItemsChanged] —
   /// deduped so the callback only fires when the painted set changes.
   Set<int>? _reportedVisible;
+
+  // Per-layout scratch collections, reused fields cleared by the step that
+  // fills them — layout runs once per pinch frame, and fresh maps/sets a
+  // frame are pure GC churn at 120 Hz.
+  final _scratchTiles = <int, RenderBox>{};
+  final _scratchPills = <(int, int), RenderBox>{};
+  final _scratchSeen = <(int, int), (int, ui.Image)>{};
+  final _scratchPaired = <(int, int)>{};
+  final _scratchUsed = <RenderBox>{};
+  final _scratchTinted = <(int, int)>{};
+  final _scratchUnpainted = <int>{};
+  final _scratchSortedPills = <MorphPill>[];
 
   final _backgroundPaint = Paint();
   final _missingTilePaint = Paint();
@@ -392,114 +585,31 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   void detach() {
     _morph.removeListener(markNeedsLayout);
     _imagesInvalidated?.removeListener(markNeedsLayout);
+    _sticky.retireAll();
     _dropImageOps();
-    _dropLastImages();
-    _dropFlowFields();
+    _flows.clear();
+    // Scratch maps hold child boxes between layouts — release them.
+    _scratchTiles.clear();
+    _scratchPills.clear();
+    _scratchUsed.clear();
     super.detach();
   }
 
   @override
   void dispose() {
+    _sticky.retireAll();
     _dropImageOps();
-    _dropLastImages();
-    _dropFlowFields();
+    _flows.clear();
     super.dispose();
   }
 
-  /// Releases the overlay's own image handles. Each op clones the image it
-  /// is handed, so [MorphOverlayImageCache]-style evictions can never drop
-  /// a handle a recorded paint op still references.
+  /// Clears the frame's paint ops and disposes the sticky handles retired
+  /// during the previous layout. Ops own no handles: every image they
+  /// reference is a sticky handle (or a retired one, kept alive until now).
   void _dropImageOps() {
-    for (final op in _ops) {
-      op.image?.dispose();
-      op.morphFrom?.dispose();
-      op.morphTo?.dispose();
-    }
     _ops.clear();
-  }
-
-  /// Keeps a cloned handle of a just-resolved tile image so a later lapse
-  /// can repaint it — oldest off-screen entries evict first once past
-  /// [style.stickyImageBytes]; a visible image only evicts when every
-  /// retained image is on screen.
-  void _rememberImage(int index, ui.Image image) {
-    final previous = _lastImages.remove(index);
-    if (previous != null) {
-      _lastImageBytes -= previous.width * previous.height * _bytesPerPixel;
-      previous.dispose();
-    }
-    final clone = image.clone();
-    _lastImages[index] = clone;
-    _lastImageBytes += clone.width * clone.height * _bytesPerPixel;
-    while (_lastImageBytes > style.stickyImageBytes && _lastImages.isNotEmpty) {
-      var evictKey = _lastImages.keys.first;
-      for (final k in _lastImages.keys) {
-        if (!_visibleIndices.contains(k)) {
-          evictKey = k;
-          break;
-        }
-      }
-      final evicted = _lastImages.remove(evictKey);
-      if (evicted == null) break;
-      _lastImageBytes -= evicted.width * evicted.height * _bytesPerPixel;
-      evicted.dispose();
-    }
-  }
-
-  void _dropLastImages() {
-    for (final image in _lastImages.values) {
-      image.dispose();
-    }
-    _lastImages.clear();
-    _lastImageBytes = 0;
-  }
-
-  /// Kicks off the A→B field for a just-discovered swap pair — the pair
-  /// morphs with it on subsequent frames; until it lands the shader falls
-  /// back to a two-texture blend. Cloned handles keep the sources alive
-  /// across the async gap — the provider may evict its own copies before
-  /// toByteData runs, which would otherwise throw and leave the pair on
-  /// the blend fallback for the whole swap.
-  void _ensureFlow(String key, ui.Image from, ui.Image to) {
-    // Cap in-flight computes so a swap burst queues instead of spawning a
-    // fresh isolate per pair at once — skipped pairs retry next frame.
-    if (_flowFields.containsKey(key) || _flowPending.length >= 6 || !_flowPending.add(key)) {
-      return;
-    }
-    final fromClone = from.clone();
-    final toClone = to.clone();
-    unawaited(
-      _tileEffect!
-          .flowImage(fromClone, toClone)
-          .then(
-            (flow) {
-              fromClone.dispose();
-              toClone.dispose();
-              _flowPending.remove(key);
-              if (flow != null) {
-                _flowFields[key] = flow;
-                // Relayout (not just repaint): op-build is where queued pairs
-                // retry — without it the pairs that lost the concurrency cap
-                // never reschedule once the pointer holds still mid-window.
-                markNeedsLayout();
-              }
-            },
-            onError: (Object e) {
-              debugPrint('flow compute failed: $e');
-              fromClone.dispose();
-              toClone.dispose();
-              _flowPending.remove(key);
-            },
-          ),
-    );
-  }
-
-  void _dropFlowFields() {
-    for (final field in _flowFields.values) {
-      field.dispose();
-    }
-    _flowFields.clear();
-    _flowPending.clear();
+    _scratchSeen.clear();
+    _sticky.disposeRetired();
   }
 
   @override
@@ -523,197 +633,196 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
     _headerChild = null;
     if (_morph.stops.isEmpty || _morph.itemCount == 0) return;
 
-    // An item-list resync remaps every index — sticky entries keyed by
-    // index now point at different photos. Drop them rather than repaint
-    // a wrong image under any slot that lapses.
-    if (_stickyEpoch != _morph.itemEpoch) {
-      _dropLastImages();
-      _missStreaks.clear();
-      _stickyEpoch = _morph.itemEpoch;
-    }
+    if (_sticky.resetForEpoch(_morph.itemEpoch)) _missStreaks.clear();
 
     final frame = _morph.frame(_sectionStarts.contains);
-    final visible = _morph.visibleIndices;
-    if (!setEquals(visible, _reportedVisible)) {
-      _reportedVisible = Set.of(visible);
-      onVisibleItemsChanged?.call(Set.unmodifiable(visible));
-    }
+    _reportVisibleItems();
     _clipTop = frame.clipTop;
     _clipBottom = frame.clipBottom;
     final scrollBy = Offset(0, -frame.clipTop);
 
-    // Index mounted children by slot.
-    final tiles = <int, RenderBox>{};
-    final pills = <(int, int), RenderBox>{};
-    RenderBox? header;
-    visitChildren((child) {
-      final box = child as RenderBox;
-      final data = box.parentData! as _OverlayChildData;
-      if (data.isHeader) {
-        header = box;
-      } else if (data.pillLayer >= 0) {
-        pills[(data.pillLayer, data.pillIndex)] = box;
-      } else {
-        tiles[data.tileIndex] = box;
-      }
-    });
+    final header = _indexChildren();
+    _buildTileOps(frame.tiles, scrollBy);
+    _settleMissStreaks();
+    _layoutPills(frame, scrollBy);
+    _layoutHeader(header, frame.headerTop);
+    _layoutUnusedChildren();
+    _requestMissingSlots();
+  }
 
-    // Tiles in frame order — that is the paint order (back to front).
-    // The emitter stacks swap pairs at one slot: the departing photo first
-    // (under layer), the arriving photo last (over layer) — so the second
-    // image op at a slot is the arriving one, and its emitted opacity IS
-    // the swap ramp in both pinch directions (zoom-out crossfade rises
-    // 0→1; zoom-in runs the same ramp as progress unwinds 1→0). Pair them
-    // through [TileMorphEffect.paintPair]; [paired] guards the boundary
-    // band, which can stack a keyed carrier third at a slot. Pairing keys
-    // on the slot offset — the arriving layer may emit on its own centred
-    // lattice column rather than the departing tile's band rect.
-    final seen = <(int, int), (int, ui.Image)>{};
-    final paired = <(int, int)>{};
-    final used = <RenderBox>{};
-    final tinted = <(int, int)>{};
-    final unpainted = <int>{};
+  /// Reports the frame's painted index set when it changed. Deferred to
+  /// after the frame, like [onSlotsNeeded]: this runs inside
+  /// [performLayout], where a host's setState (or any markNeedsBuild) would
+  /// throw. The snapshot is the set this frame painted.
+  void _reportVisibleItems() {
+    final visible = _morph.visibleIndices;
+    if (setEquals(visible, _reportedVisible)) return;
+    final snapshot = Set<int>.unmodifiable(visible);
+    _reportedVisible = snapshot;
+    final report = onVisibleItemsChanged;
+    if (report != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (attached) report(snapshot);
+      });
+    }
+  }
+
+  /// Indexes mounted tile and pill children by slot into [_scratchTiles] /
+  /// [_scratchPills], and returns the header child.
+  RenderBox? _indexChildren() {
+    _scratchTiles.clear();
+    _scratchPills.clear();
+    RenderBox? header;
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      final data = child.parentData! as _OverlayChildData;
+      if (data.isHeader) {
+        header = child;
+      } else if (data.pillLayer >= 0) {
+        _scratchPills[(data.pillLayer, data.pillIndex)] = child;
+      } else {
+        _scratchTiles[data.tileIndex] = child;
+      }
+    }
+    return header;
+  }
+
+  /// One paint op per tile, in frame order — that is the paint order (back
+  /// to front): the decoded image when there is one (live or sticky), else
+  /// the mounted child, else the placeholder tint.
+  void _buildTileOps(List<MorphTile> tiles, Offset scrollBy) {
+    _scratchSeen.clear();
+    _scratchPaired.clear();
+    _scratchUsed.clear();
+    _scratchTinted.clear();
+    _scratchUnpainted.clear();
     final mountStreak = _imageFor == null ? 1 : _mountStreak;
-    for (final tile in frame.tiles) {
+    for (final tile in tiles) {
       // Degenerate geometry would reach the canvas as NaN — an engine-side
       // abort rather than a catchable Dart error.
       if (!tile.rect.isFinite) continue;
-      // Tint only while the zoom is in flight — level sits between stops
-      // while pinching and through the settle; on the landed frame it
-      // equals settleStop and the heatmap goes away with the morph. One
-      // tint per slot — its first VISIBLE op: an invisible keyed carrier
-      // paints nothing, and a second op's own ring would mark the cell
-      // twice, spreading the heatmap to every slot a swap passes through
-      // rather than the band that actually morphs.
-      final debugColor =
-          _morph.debugPaint &&
-              _morph.level != _morph.settleStop &&
-              tile.opacity > 0.01 &&
-              tinted.add((tile.columnOffset, tile.rowOffset))
-          ? _debugRingColor(tile)
-          : null;
-      var image = _imageFor?.call(tile.index, tile.targetSize);
+      final debugColor = _debugColorFor(tile);
+      final provided = _imageFor?.call(tile.index, tile.targetSize);
+      // Ops hold the overlay's OWN sticky handle, never the provider's: a
+      // later `imageFor` call can evict the provider's copy mid-pass (a
+      // provider stream may complete synchronously and run a cache
+      // eviction). When the provider lapses, the last image it gave this
+      // index repaints rather than dropping to a placeholder.
+      final image = provided != null
+          ? _sticky.remember(tile.index, provided, budget: style.stickyImageBytes, visible: _morph.visibleIndices)
+          : _sticky[tile.index];
       if (image != null) {
-        _rememberImage(tile.index, image);
-      } else {
-        // The provider/cache lapsed mid-gesture — repaint the last frame it
-        // gave this slot rather than dropping to a placeholder.
-        image = _lastImages[tile.index];
-      }
-      if (image != null) {
-        // The op's own clone is made up front and `seen` references that —
-        // never the provider's or sticky cache's handle. A later `imageFor`
-        // call can evict the provider's copy mid-pass (a provider stream
-        // may complete synchronously and run a cache eviction), and
-        // `_rememberImage` can dispose a sticky handle this frame still
-        // needs — a raw handle in `seen` could be dead before its swap
-        // partner clones it.
-        final opImage = image.clone();
-        ui.Image? morphFrom;
-        ui.Image? morphTo;
-        double? morphT;
-        String? swapKey;
-        final slot = (tile.columnOffset, tile.rowOffset);
-        final prev = seen[slot];
-        if (kOverlayPairMorph &&
-            _tileEffect != null &&
-            _morph.level != _morph.startStop &&
-            prev != null &&
-            prev.$1 != tile.index &&
-            tile.opacity > 0.01 &&
-            paired.add(slot)) {
-          // Below the opacity gate the arriving op is a keyed carrier — a
-          // ~0 morph would still draw the departing photo opaque through
-          // the shader, resurrecting a tile the emitter meant invisible.
-          morphFrom = prev.$2.clone();
-          morphTo = opImage.clone();
-          morphT = tile.opacity;
-          swapKey = '${prev.$1}>${tile.index}';
-          _ensureFlow(swapKey, morphFrom, morphTo);
-        }
-        seen[slot] ??= (tile.index, opImage);
-        _ops.add((
-          image: opImage,
-          child: null,
-          rect: tile.rect,
-          opacity: tile.opacity,
-          morphFrom: morphFrom,
-          morphTo: morphTo,
-          morphT: morphT,
-          swapKey: swapKey,
-          debugColor: debugColor,
-          onNextScreen: tile.onNextScreen,
-          arriving: tile.arriving,
-        ));
+        _addImageOp(tile, image, debugColor);
         continue;
       }
-      final child = tiles[tile.index];
+      final child = _scratchTiles[tile.index];
       if (child == null) {
-        unpainted.add(tile.index);
-        // With a decoded-image path a miss is usually a decode racing
-        // the pointer — mounting a widget for it costs a whole frame
-        // while the tint costs a rect, so only a persistent miss asks
-        // for a child. Without imageFor the mounted child IS the paint
-        // path — mount on the first miss like before.
-        if ((_missStreaks[tile.index] = (_missStreaks[tile.index] ?? 0) + 1) >= mountStreak) {
-          _missingTiles.add(tile.index);
-        }
-        // No decoded image and no mounted child yet — paint the placeholder
-        // tint so the slot reads as a loading tile, not a backdrop hole.
-        _ops.add((
-          image: null,
-          child: null,
-          rect: tile.rect,
-          opacity: tile.opacity,
-          morphFrom: null,
-          morphTo: null,
-          morphT: null,
-          swapKey: null,
-          debugColor: debugColor,
-          onNextScreen: tile.onNextScreen,
-          arriving: tile.arriving,
-        ));
-        continue;
+        _addPlaceholderOp(tile, debugColor, mountStreak);
+      } else {
+        _addChildOp(tile, child, debugColor, scrollBy);
       }
-      child.layout(BoxConstraints.tight(tile.rect.size), parentUsesSize: true);
-      final data = child.parentData! as _OverlayChildData;
-      data
-        ..offset = tile.rect.topLeft + scrollBy
-        ..opacity = tile.opacity.clamp(0.0, 1.0);
-      _ops.add((
-        image: null,
-        child: child,
-        rect: tile.rect,
-        opacity: data.opacity,
-        morphFrom: null,
-        morphTo: null,
-        morphT: null,
-        swapKey: null,
-        debugColor: debugColor,
-        onNextScreen: tile.onNextScreen,
-        arriving: tile.arriving,
-      ));
-      used.add(child);
     }
+  }
 
+  /// The debug heatmap tint for [tile], or null. Tints only while the zoom
+  /// is in flight — level sits between stops while pinching and through the
+  /// settle; on the landed frame it equals settleStop and the heatmap goes
+  /// away with the morph. One tint per slot — its first VISIBLE op: an
+  /// invisible keyed carrier paints nothing, and a second op's own ring
+  /// would mark the cell twice, spreading the heatmap to every slot a swap
+  /// passes through rather than the band that actually morphs.
+  Color? _debugColorFor(MorphTile tile) =>
+      _morph.debugPaint &&
+          _morph.level != _morph.settleStop &&
+          tile.opacity > 0.01 &&
+          _scratchTinted.add((tile.columnOffset, tile.rowOffset))
+      ? _debugRingColor(tile)
+      : null;
+
+  /// Adds a decoded-image op, pairing it with the image op already emitted
+  /// at its slot when it completes a swap.
+  ///
+  /// The emitter stacks swap pairs at one slot: the departing photo first
+  /// (under layer), the arriving photo last (over layer) — so the second
+  /// image op at a slot is the arriving one, and its emitted opacity IS the
+  /// swap ramp in both pinch directions (zoom-out crossfade rises 0→1;
+  /// zoom-in runs the same ramp as progress unwinds 1→0). The pair paints
+  /// through [TileMorphEffect.paintPair]; [_scratchPaired] guards the
+  /// boundary band, which can stack a keyed carrier third at a slot.
+  /// Co-rect pairs are strangers by construction (same-photo slots take the
+  /// stable arm), so the bend melts one photo into a different one — a
+  /// stylistic choice, not a physically-real remap. Pairing keys on the slot
+  /// offset, not the rect: under the rigid band both name the same pair, but
+  /// the slot key survives any per-layer position change.
+  void _addImageOp(MorphTile tile, ui.Image image, Color? debugColor) {
+    final slot = (tile.columnOffset, tile.rowOffset);
+    final departing = _scratchSeen[slot];
+    final effect = _tileEffect;
+    if (effect != null &&
+        _morph.level != _morph.startStop &&
+        departing != null &&
+        departing.$1 != tile.index &&
+        // Below the opacity gate the arriving op is a keyed carrier — a ~0
+        // morph would still draw the departing photo opaque through the
+        // shader, resurrecting a tile the emitter meant invisible.
+        tile.opacity > 0.01 &&
+        _scratchPaired.add(slot)) {
+      final swapKey = (departing.$1, tile.index);
+      _flows.ensure(swapKey, departing.$2, image, effect);
+      _ops.add(_OverlayPaintOp.image(tile, image, debugColor, morphFrom: departing.$2, swapKey: swapKey));
+      return;
+    }
+    if (departing == null) _scratchSeen[slot] = (tile.index, image);
+    _ops.add(_OverlayPaintOp.image(tile, image, debugColor));
+  }
+
+  /// Adds the placeholder tint for a slot with no decoded image and no
+  /// mounted child, so it reads as a loading tile rather than a backdrop
+  /// hole, and counts the miss toward mounting a child.
+  void _addPlaceholderOp(MorphTile tile, Color? debugColor, int mountStreak) {
+    _scratchUnpainted.add(tile.index);
+    // With a decoded-image path a miss is usually a decode racing the
+    // pointer — mounting a widget for it costs a whole frame while the tint
+    // costs a rect, so only a persistent miss asks for a child. Without
+    // imageFor the mounted child IS the paint path — mount on the first miss.
+    if ((_missStreaks[tile.index] = (_missStreaks[tile.index] ?? 0) + 1) >= mountStreak) {
+      _missingTiles.add(tile.index);
+    }
+    _ops.add(_OverlayPaintOp.placeholder(tile, debugColor));
+  }
+
+  void _addChildOp(MorphTile tile, RenderBox child, Color? debugColor, Offset scrollBy) {
+    child.layout(BoxConstraints.tight(tile.rect.size), parentUsesSize: true);
+    (child.parentData! as _OverlayChildData).offset = tile.rect.topLeft + scrollBy;
+    _ops.add(_OverlayPaintOp.tileChild(tile, child, debugColor));
+    _scratchUsed.add(child);
+  }
+
+  /// Drops the streaks of slots that painted this frame and schedules a
+  /// retry layout while any miss still has budget.
+  void _settleMissStreaks() {
+    final unpainted = _scratchUnpainted;
     // A streak lives only while its slot stays unpainted — an index that
     // painted (image or child) or left the window starts fresh next time.
     _missStreaks.removeWhere((index, _) => !unpainted.contains(index));
 
-    // While any miss still has retry budget, queue one more layout —
-    // content can arrive without notifying [_imagesInvalidated] (a
-    // background warm writes the tile cache directly), so a held pinch
-    // that stops producing pointer deltas would otherwise strand these
-    // slots on the placeholder tint. Bounded per miss by its streak.
+    // Content can arrive without notifying [_imagesInvalidated] (a
+    // background warm writes the tile cache directly), so a held pinch that
+    // stops producing pointer deltas would otherwise strand these slots on
+    // the placeholder tint. Bounded per miss by its streak.
     if (unpainted.any((index) => (_missStreaks[index] ?? 0) <= _missRetryLayouts)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (attached) markNeedsLayout();
       });
     }
+  }
 
-    // Section pills share the tiles' clip and scroll offset, spaced by the
-    // same rule the rest-state pill layer uses.
-    final sorted = [...frame.pills]..sort((a, b) => a.top.compareTo(b.top));
+  /// Section pills share the tiles' clip and scroll offset, spaced by the
+  /// same rule the rest-state pill layer uses.
+  void _layoutPills(MorphFrame frame, Offset scrollBy) {
+    final sorted = _scratchSortedPills
+      ..clear()
+      ..addAll(frame.pills)
+      ..sort((a, b) => a.top.compareTo(b.top));
     final lastTop = [double.negativeInfinity, double.negativeInfinity];
     for (final pill in sorted) {
       final top = pill.top + style.pillGap;
@@ -724,7 +833,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
       }
       lastTop[pill.layer] = top;
       final slot = (pill.layer, pill.index);
-      final child = pills[slot];
+      final child = _scratchPills[slot];
       if (child == null) {
         _missingPills.add(slot);
         continue;
@@ -733,47 +842,41 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
       // computed in the same units, so a custom pill taller than the
       // extent would overlap the band below it.
       child.layout(
-        BoxConstraints(maxWidth: size.width, minHeight: style.pillExtent, maxHeight: style.pillExtent),
+        // Width unbounded like the rest layer's `Positioned(left:, top:)`,
+        // so the pill hugs its label in both layers.
+        BoxConstraints(minHeight: style.pillExtent, maxHeight: style.pillExtent),
         parentUsesSize: true,
       );
-      final data = child.parentData! as _OverlayChildData;
-      data
-        ..offset = Offset(_spacing + _pillInset, top) + scrollBy
-        ..opacity = pill.opacity.clamp(0.0, 1.0);
-      _ops.add((
-        image: null,
-        child: child,
-        rect: Rect.zero,
-        opacity: data.opacity,
-        morphFrom: null,
-        morphTo: null,
-        morphT: null,
-        swapKey: null,
-        debugColor: null,
-        onNextScreen: false,
-        arriving: false,
-      ));
-      used.add(child);
+      final at = Offset(_spacing + _pillInset, top);
+      (child.parentData! as _OverlayChildData).offset = at + scrollBy;
+      // Paint places child ops at their rect — in frame coordinates, like
+      // a tile's — not at the parent-data offset.
+      _ops.add(_OverlayPaintOp.pill(child, at & child.size, pill.opacity));
+      _scratchUsed.add(child);
     }
+  }
 
-    // The header floats above the clip, riding the frame's headerTop.
-    if (header != null) {
-      header!.layout(BoxConstraints.tightFor(width: size.width), parentUsesSize: true);
-      (header!.parentData! as _OverlayChildData).offset = Offset(0, frame.headerTop);
-      _headerChild = header;
-    }
+  /// The header floats above the clip, riding the frame's headerTop.
+  void _layoutHeader(RenderBox? header, double headerTop) {
+    if (header == null) return;
+    header.layout(BoxConstraints.tightFor(width: size.width), parentUsesSize: true);
+    (header.parentData! as _OverlayChildData).offset = Offset(0, headerTop);
+    _headerChild = header;
+  }
 
-    // Children not in this frame still need a layout pass — a freshly
-    // inserted child that stays dirty trips the semantics flush.
-    visitChildren((child) {
-      final box = child as RenderBox;
-      if (!used.contains(box) && !identical(box, _headerChild)) {
-        box.layout(BoxConstraints.tight(Size.zero), parentUsesSize: true);
+  /// Children not in this frame still need a layout pass — a freshly
+  /// inserted child that stays dirty trips the semantics flush.
+  void _layoutUnusedChildren() {
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      if (!_scratchUsed.contains(child) && !identical(child, _headerChild)) {
+        child.layout(BoxConstraints.tight(Size.zero), parentUsesSize: true);
       }
-    });
+    }
+  }
 
-    // Slots without children: ask for them once per new slot set — the
-    // widget mounts them and the next layout picks them up.
+  /// Slots without children: ask for them once per new slot set — the
+  /// widget mounts them and the next layout picks them up.
+  void _requestMissingSlots() {
     final needTiles = _missingTiles.isNotEmpty && !setEquals(_missingTiles, _requestedTiles);
     final needPills = _missingPills.isNotEmpty && !setEquals(_missingPills, _requestedPills);
     if ((needTiles || needPills) && onSlotsNeeded != null) {
@@ -811,6 +914,13 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
       Rect.fromLTWH(0, _clipTop, size.width, math.max(0.0, _clipBottom - _clipTop)),
       (ctx, off) {
         for (final op in _ops) {
+          // Zero-opacity ops stay in the frame for identity — keyed
+          // children, swap pairing, warm-up — but paint nothing: their
+          // alpha rounds to 0. Up to ~40% of a zoom-in frame's tiles are
+          // such carriers; skipping them drops those draw calls (and
+          // their opacity layers on the widget path) entirely. The debug
+          // tint only marks ops above 0.01 opacity, so nothing is lost.
+          if (op.opacity * 255 < 0.5) continue;
           final dst = op.rect.translate(off.dx, off.dy - _clipTop);
           final image = op.image;
           if (image != null) {
@@ -882,7 +992,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
 
   /// Center-crops [image] into [dst] — the same cover fit the tiles use.
   /// With [tileEffect] the tile goes through the shader: swap pairs
-  /// (op.morphFrom/morphTo) morph from→to along the block-matched field,
+  /// (op.morphFrom set) morph morphFrom→[image] along the block-matched field,
   /// lone tiles get the focal warp + dissolve. Fallback without the effect
   /// is a plain cover-fit draw. The pair-carrying op is the second image
   /// op at its rect — always the arriving photo — so the morph runs
@@ -896,15 +1006,14 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
       final pinch = _morph.focalPoint;
       final focal = Offset((pinch.dx - dst.left) / dst.width, (pinch.dy - dst.top) / dst.height);
       final morphFrom = op.morphFrom;
-      final morphTo = op.morphTo;
-      if (morphFrom != null || morphTo != null) {
+      if (morphFrom != null) {
         effect.paintPair(
           canvas,
-          from: morphFrom ?? image,
-          to: morphTo ?? image,
-          flow: op.swapKey == null ? null : _flowFields[op.swapKey],
+          from: morphFrom,
+          to: image,
+          flow: _flows[op.swapKey!],
           rect: dst,
-          t: (op.morphT ?? op.opacity).clamp(0.0, 1.0),
+          t: op.opacity.clamp(0.0, 1.0),
           progress: _morph.interval.$2,
           focal: focal,
         );

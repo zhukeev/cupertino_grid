@@ -109,6 +109,39 @@ fully offscreen: a centre-scaled interior focal legitimately slides past
 a bezel mid-gesture, and dropping the tile would break position reads
 (the emitted-rect cull and the slot window both exempt slot `(0,0)`).
 
+### Opt-in: `PinchBandAnchor.focalColumn` (keep-position landing only)
+
+`PinchMorphStyle(bandAnchor: PinchBandAnchor.focalColumn)` replaces the
+rule above while the fingers are down — and only when keep-position landing
+(`centerFocalOnCommit: true`) is on and the ladder has two stops; otherwise
+it is `centerScale`. The focal's live left is linear in the cell width
+between its REST lefts on the two stops of the current interval
+(`_focalColumnLeftX`): `left(w) = L[k+1] + (L[k] − L[k+1])·(w − w[k+1])/(w[k] − w[k+1])`;
+past stop 0 the 0–1 line continues. The default stays `centerScale`: the
+iOS-confirmed motion, byte-identical goldens.
+
+- **Not the rest-position glide lean.** The lean translates the lattice
+  toward an arbitrary landing column. Here the lattice scales about one
+  fixed point, and keep-position landing puts the landing cell inside the
+  x-span of the cell it came from, so that point lies on screen, under the
+  photo: both bezels move outward (zoom in) or inward (zoom out), the photo
+  stays under the fingers, and at every stop the band IS the rest grid — a
+  release on a stop has no sideways glide (5 → 16 from column 3: 277.0 at
+  level 3, against 213.1 under `centerScale`).
+- **Bezel and centre focals are unchanged.** A photo landing on its own
+  bezel gets a constant bezel edge (the pin); one landing on the exact
+  centre column gets the line through `W/2` (the centre scale). Their
+  frames are identical in both modes.
+- **Cost:** an off-centre focal clips the two bezels unequally mid-gesture
+  (the "different padding" the centre scale exists to avoid), and the
+  release from between two stops still glides.
+- **Guarded by** `test/pinch_morph_focal_column_test.dart` (rest left at
+  every stop, equality with `centerScale` for bezel/centre focals and
+  without keep-position, one rigid band covering both bezels, continuity
+  across stops and into overscale, the photo staying over its pinch-start
+  cell) and `test/zoom_theory_engine_test.dart` (the engine against the
+  `doc/zoom_theory.md` predictor; also records the `centerScale` drift).
+
 ## Vertical coverage (band edges)
 
 - The coverage push exists to stop the morph exposing a *content hole*: it
@@ -168,13 +201,20 @@ plain draw — a warp deforms rigid coverage. The debug tint draws one
 colour per slot — the first visible op's flag — so the heatmap shows
 the rectangle itself.
 
-Zooming out, a slot whose departing item was not on the start screen
-(`wasOnStartScreen`, the same window counted on the start stop) is new
-territory sliding in and may materialise freely; a ~3% `boundaryBand`
-lets the arriving side carry exact stop tiles at interval edges. The
-departing keep keys on the arriving copy's *opacity* (a slot whose
-arriving item fails the rectangle paints nothing, so its departing
-photo covers until commit).
+Zooming out, a slot outside the departing stop's own screen rectangle
+(`sparseInRect` false: a wrapped helical column, or a row past its rest
+window) is new territory sliding in and may materialise freely; a ~3%
+`boundaryBand` lets the arriving side carry exact stop tiles at interval
+edges. "New territory" is decided on the SLOT, never on its item: a
+wrapped slot repeats a photo from the neighbouring row that was on
+screen at its real slot, so an item test ("was this photo on the start
+screen") held those slots on the departing order to the commit — 5-col
+photos beside 16-col rows and the head row repeated below the list on a
+5 → 16 pinch. The departing keep keys on the arriving copy's *opacity*
+(a slot whose arriving item fails the rectangle paints nothing, so its
+departing photo covers until commit) — except a wrapped slot whose
+destination has no photo at all (past the list's head or tail): it
+fades with the crossfade instead of holding a duplicate.
 
 Cross-lattice duplicates (departing + arriving copies of one photo at
 different slots) are normal — each photo glides to its own landing cell.
@@ -287,6 +327,14 @@ treat `rect` as "what was last on screen", not "the user's spread".
   any deliberate motion change requires `--update-goldens`; a diff must be
   eyeballed against this contract, not rubber-stamped.
 - `test/pinch_morph_cells_{a..d}_test.dart` — per-cell morph sweeps (sharded).
+- `test/pinch_morph_focal_column_test.dart` — the opt-in
+  `PinchBandAnchor.focalColumn` anchor: rest left at every stop, same frames
+  as `centerScale` for bezel/centre focals and without keep-position, rigid
+  covering band, continuity, photo over its pinch-start cell.
+- `test/zoom_theory_engine_test.dart` — `PinchMorph.frame()` in
+  `focalColumn` mode against `tool/zoom_theory/zoom_predictor.dart` (focal
+  left/width/top, landing columns, items at stops), plus the recorded
+  `centerScale` drift (5 → 16 from column 3: 213.1 vs rest 277.0).
 - `test/cupertino_grid_overlay_stack_test.dart` — overlay mount/paint paths
   and the overscale commit: threshold gating, the launch rect's painted
   pose vs the resting-cell fallback, and the `targetSize` decode key.

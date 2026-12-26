@@ -7,6 +7,7 @@ import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'morph_frame.dart';
@@ -19,6 +20,7 @@ part 'cupertino_grid/gesture_handlers.dart';
 part 'cupertino_grid/grid_controller.dart';
 part 'cupertino_grid/morph_overlay.dart';
 part 'cupertino_grid/scroll_anchor.dart';
+part 'cupertino_grid/slot_grid.dart';
 part 'cupertino_grid/two_finger_recognizer.dart';
 
 /// Breathing room a section pill keeps inside its reference edge — the
@@ -155,6 +157,8 @@ final class CupertinoGrid extends StatefulWidget {
     this.topClearance = 0,
     this.morphCoverageLeading,
     this.physics,
+    this.scrollCacheExtentFor,
+    this.tileRepaintBoundariesFor,
     this.overlayFadeDuration = const Duration(milliseconds: 140),
     this.debugLog,
     this.debugMorphPaint = false,
@@ -339,7 +343,8 @@ final class CupertinoGrid extends StatefulWidget {
   /// [TileMorphEffect] instead of a plain [Canvas.drawImageRect].
   /// Widget-painted tiles (no decoded image) are unaffected, and `null`
   /// keeps the plain cover-fit draw (the simple blend look). See
-  /// `package:image_morph` for a runtime-shader implementation; any
+  /// `GpuTileMorphEffect` in `package:cupertino_grid/gpu_morph.dart` for a
+  /// runtime-shader implementation; any
   /// [TileMorphEffect] — crossfade, warp, future styles — plugs in here.
   /// Mutually exclusive with [overlayTileEffectBuilder].
   final TileMorphEffect? overlayTileEffect;
@@ -354,7 +359,8 @@ final class CupertinoGrid extends StatefulWidget {
   /// Called when the set of item indices the morph frame paints changes —
   /// the visible lattice plus margin. Feed it to an image cache's decode
   /// priority: what the user is looking at should decode (and evict)
-  /// first, on fast scrolls and random-date jumps alike.
+  /// first, on fast scrolls and random-date jumps alike. Reported after
+  /// the frame that painted the set, so the callback may call `setState`.
   final void Function(Set<int> indices)? onVisibleItemsChanged;
 
   /// Section labels riding on the grid (month pills in the photo library).
@@ -438,6 +444,28 @@ final class CupertinoGrid extends StatefulWidget {
   /// to load". Defaults to [AlwaysScrollableScrollPhysics].
   final ScrollPhysics? physics;
 
+  /// How far past the viewport the resting grid keeps rows built, for a
+  /// given column count — defaults to one viewport on each side at every
+  /// stop. Rows built ahead are ready when a scroll reaches them, and every
+  /// one of their tiles is built and asks for its image now: at a dense
+  /// stop one viewport of cache is several hundred tiles nobody sees yet.
+  /// Return a smaller extent there. The extent of the committed stop
+  /// applies; a morph paints its own tiles and is not affected.
+  final ScrollCacheExtent Function(int columns)? scrollCacheExtentFor;
+
+  /// Whether each tile of the resting grid paints into a layer of its own,
+  /// for a given column count — defaults to true at every stop, the way a
+  /// [SliverGrid] wraps its children in repaint boundaries. With its own
+  /// layer a tile that changes repaints alone, and a scroll moves the
+  /// layers without repainting any tile. The price is one layer per tile
+  /// for the compositor to carry on every frame: at a dense stop that is
+  /// several hundred layers. Return false there and the visible tiles
+  /// paint into the one layer of the scroll view; a scroll, and a tile
+  /// that changes, then repaint all of them, which is cheap when a tile is
+  /// a couple of draw calls. The answer of the committed stop applies; a
+  /// morph paints its own tiles and is not affected.
+  final bool Function(int columns)? tileRepaintBoundariesFor;
+
   /// How long the morph overlay takes to fade out after a commit lands.
   final Duration overlayFadeDuration;
 
@@ -476,10 +504,12 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
 
   ScrollController get _scrollController => widget.scrollController ?? _ownedScrollController;
 
+  /// Whether the morph overlay is mounted: from the first frame a pinch
+  /// moves the level off its start stop until the overlay has faded out.
   bool _morphActive = false;
 
-  /// Whether the current two-finger gesture owns the morph.
-  bool _pinching = false;
+  /// Where the current pinch is in its life — see [_PinchStage].
+  _PinchStage _stage = _PinchStage.idle;
 
   /// `MediaQuery.disableAnimations` sampled at pinch start: the gesture
   /// still changes density, but the continuous morph, edge squeeze and
@@ -590,6 +620,10 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   /// surfaced through [CupertinoGridController.scrollDriver].
   GridScrollDriver _scrollDriver = GridScrollDriver.idle;
 
+  /// True while a [CupertinoGridController] selection drag auto-scrolls
+  /// the grid — its per-frame jumps form one programmatic session.
+  bool _edgeScrolling = false;
+
   /// Suppresses the leading-row anchor hold for the next [_syncGrid]
   /// pass — armed by [CupertinoGridController.scrollToIndex] when the
   /// caller positions the viewport itself as part of the same commit.
@@ -600,14 +634,25 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   /// and [CupertinoGrid.sectionLabelVersion] so morph frames don't rescan
   /// the whole list.
   Set<int> _sectionStarts = const {};
+
+  /// The same starts ascending — scanned in index order, so it stays
+  /// sorted for free; the rest-state pill layer binary-searches it.
+  List<int> _sectionStartList = const [];
   int _sectionSourceCount = -1;
+
+  /// The last key sync's proof of a pure append: items `< _appendedFrom`
+  /// kept their keys and order, and the list grew to [_appendedTo]. -1
+  /// when the last sync was not one (or keys are bare indices, which can't
+  /// tell an append from a prepend). Lets [_sectionStartSet] scan only the
+  /// new tail.
+  int _appendedFrom = -1;
+  int _appendedTo = -1;
   Object? _sectionSourceVersion;
 
-  /// Animated-grid state for insert/remove — item mutations go through
-  /// [SliverAnimatedGridState.insertItem]/[removeItem] so the framework's
-  /// own bookkeeping reindexes children atomically. A raw `childCount`
-  /// jump under a keyed child list is what corrupts the render order.
-  final GlobalKey<SliverAnimatedGridState> _gridKey = GlobalKey<SliverAnimatedGridState>();
+  /// Insert/remove animations of the committed grid — ghosts of removed
+  /// items and fade-ins of inserted ones; the slot list itself is derived
+  /// from [CupertinoGrid.itemCount] and [_phase]. See [_SlotGridModel].
+  late final _SlotGridModel _gridModel = _SlotGridModel(this);
 
   /// Item keys the grid last displayed — the diff baseline.
   List<Object?> _syncedKeys = const [];
@@ -616,7 +661,8 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
 
   /// O(1) key→index resolution for `findChildIndexCallback`, rebuilt with
   /// each sync so keyed children relocate instead of churning.
-  Map<Object?, int> _indexByKey = const {};
+  /// Owned and mutable: a pure append extends it in place.
+  Map<Object?, int> _indexByKey = {};
 
   /// Anchor identity of the pinched item, captured at pinch start. The
   /// commit can reshape the item list (stack fold/unfold, merge) — the
@@ -718,6 +764,9 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
     _overlayFadeCurve.dispose();
     _overlayFade.dispose();
     _morph.dispose();
+    // Its controllers tick on this state — dispose before super.dispose's
+    // ticker check.
+    _gridModel.dispose();
     widget.controller?._detach(this);
     widget.scrollController?.removeListener(_updateScrollOffset);
     _ownedScrollController.removeListener(_updateScrollOffset);
@@ -770,13 +819,34 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   Set<int> _sectionStartSet() {
     final callback = widget.sectionLabelFor;
     if (callback == null) return const {};
-    if (_sectionSourceCount != widget.itemCount || !identical(_sectionSourceVersion, widget.sectionLabelVersion)) {
-      _sectionSourceCount = widget.itemCount;
-      _sectionSourceVersion = widget.sectionLabelVersion;
-      _sectionStarts = {
-        for (var i = 0; i < widget.itemCount; i++)
+    final count = widget.itemCount;
+    final sameSource = identical(_sectionSourceVersion, widget.sectionLabelVersion);
+    if (sameSource && _appendedFrom == _sectionSourceCount && _appendedTo == count && count > _sectionSourceCount) {
+      // A page appended to the same source — proven by the key sync, not
+      // assumed from the count (new items prepended also grow it): earlier
+      // labels can't change (a section start is decided by its item and
+      // the ones before it), so scan only the new tail instead of calling
+      // the label callback — and allocating its string — for the whole
+      // library again.
+      final from = _sectionSourceCount;
+      _sectionSourceCount = count;
+      final added = [
+        for (var i = from; i < count; i++)
           if (callback(i) != null) i,
-      };
+      ];
+      if (added.isNotEmpty) {
+        // Fresh instances: the overlay compares the set by identity.
+        _sectionStarts = {..._sectionStarts, ...added};
+        _sectionStartList = [..._sectionStartList, ...added];
+      }
+    } else if (!sameSource || _sectionSourceCount != count) {
+      _sectionSourceCount = count;
+      _sectionSourceVersion = widget.sectionLabelVersion;
+      _sectionStartList = [
+        for (var i = 0; i < count; i++)
+          if (callback(i) != null) i,
+      ];
+      _sectionStarts = _sectionStartList.toSet();
     }
     return _sectionStarts;
   }
@@ -835,6 +905,12 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
         if (resized) _reframeMorph();
         final stop = _currentStop;
         final morphActive = _morphActive;
+        // Under a morphing or settling overlay the grid is not what the
+        // screen shows: after release it already holds the new density but
+        // not yet its scroll offset, so a tap would open a different photo
+        // than the one painted there. It answers again the moment it has
+        // landed, while the overlay is still fading out on top of it.
+        final gridLocked = morphActive && _stage != _PinchStage.revealing;
 
         return RawGestureDetector(
           behavior: HitTestBehavior.translucent,
@@ -875,7 +951,7 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
                     ),
                     child: child,
                   ),
-                  child: _buildScrollView(stop, morphActive),
+                  child: IgnorePointer(ignoring: gridLocked, child: _buildScrollView(stop, gridLocked)),
                 ),
               ),
 
@@ -918,7 +994,7 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
     );
   }
 
-  Widget _buildScrollView(MorphGridStop stop, bool morphActive) {
+  Widget _buildScrollView(MorphGridStop stop, bool gridLocked) {
     Widget scrollView = NotificationListener<ScrollNotification>(
       onNotification: (notification) {
         _handleScrollNotification(notification);
@@ -927,10 +1003,10 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
       child: CustomScrollView(
         controller: _scrollController,
         reverse: widget.reverse,
-        physics: morphActive
+        physics: gridLocked
             ? const NeverScrollableScrollPhysics()
             : (widget.physics ?? const AlwaysScrollableScrollPhysics()),
-        scrollCacheExtent: const ScrollCacheExtent.viewport(1.0),
+        scrollCacheExtent: widget.scrollCacheExtentFor?.call(stop.columns) ?? const ScrollCacheExtent.viewport(1.0),
         slivers: [
           ...?widget.leadingSlivers?.call(context),
           if (widget.headerBuilder != null)
@@ -941,38 +1017,7 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
           SliverPadding(
             key: _gridSliverKey,
             padding: EdgeInsets.all(widget.spacing),
-            sliver: SliverAnimatedGrid(
-              key: _gridKey,
-              initialItemCount: widget.itemCount,
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: stop.columns,
-                mainAxisSpacing: widget.spacing,
-                crossAxisSpacing: widget.spacing,
-                childAspectRatio: stop.childAspectRatio,
-              ),
-              // The grid's child space is slots: item i sits at
-              // stop.slotOf(i) (i + _phase, mirrored within its row under
-              // mirrorRows); slots the mapping returns no item for are the
-              // layout's holes and render empty.
-              findChildIndexCallback: (Key key) {
-                final item = key is ValueKey<Object?> ? _indexByKey[key.value] : null;
-                return item == null ? null : stop.slotOf(item, widget.itemCount);
-              },
-              itemBuilder: (context, index, animation) {
-                final item = stop.itemAt(index, widget.itemCount);
-                if (item < 0 || item >= widget.itemCount) {
-                  return const SizedBox.shrink();
-                }
-                return FadeTransition(
-                  key: ValueKey<Object?>(_keyOf(item)),
-                  opacity: animation,
-                  child: ScaleTransition(
-                    scale: animation,
-                    child: widget.itemBuilder(context, item, stop.tileWidth.ceil()),
-                  ),
-                );
-              },
-            ),
+            sliver: _SlotGrid(host: this),
           ),
           if (widget.footer != null)
             SliverToBoxAdapter(
@@ -1055,7 +1100,8 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   Widget _buildSectionLabels(MorphGridStop stop, double safeTop) {
     final sectionLabelFor = widget.sectionLabelFor;
     if (sectionLabelFor == null) return const SizedBox.shrink();
-    final starts = _sectionStartSet().toList()..sort();
+    _sectionStartSet();
+    final starts = _sectionStartList;
 
     Widget pill(int start, double top) => Positioned(
       key: ValueKey<int>(starts[start]),

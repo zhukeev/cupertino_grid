@@ -233,32 +233,36 @@ void main() {
       int departingItem(int columnOffset, int rowOffset) =>
           depart.itemAt((departFocalRow + rowOffset) * depart.columns + departFocalColumn + columnOffset, itemCount);
 
-      // The pinch-start screen — the emitter's focal-anchored `nextScreen`
-      // window: slots whose departing photo wasn't visible there are new
-      // territory sliding in and may materialise their arriving copy
-      // regardless of the destination window.
-      final startStop = m.stops[start];
-      final startFocalRow = startStop.rowOf(focalIndex);
-      final startFocalTop = startStop.rowTop(startFocalRow, origin) - parked;
-      final startVisibleTop = startFocalRow - (startFocalTop / startStop.rowStride).ceil();
-      final startVisibleBottom = startFocalRow + ((size.height - startFocalTop) / startStop.rowStride).floor();
-      bool wasOnStartScreen(int index) =>
-          index >= 0 && startStop.rowOf(index) >= startVisibleTop && startStop.rowOf(index) <= startVisibleBottom;
+      // The departing stop's own screen rectangle — its real columns
+      // times its rest-screen row window. A slot outside it was never on
+      // screen (a wrapped helical column repeats a photo from the
+      // neighbouring row, or a row past the window): it is new territory
+      // and may materialise its arriving copy regardless of the
+      // destination window. The test is on the SLOT, not on whether its
+      // departing photo was visible — a wrapped slot's photo always was,
+      // at its real slot.
+      final departTop = depart.rowAtY(m.restScrolls[lower], origin);
+      final departBottom = depart.rowAtY(m.restScrolls[lower] + size.height, origin);
+      bool onDepartScreen(int columnOffset, int rowOffset) =>
+          (departFocalColumn + columnOffset) >= 0 &&
+          (departFocalColumn + columnOffset) < depart.columns &&
+          (departFocalRow + rowOffset) >= departTop &&
+          (departFocalRow + rowOffset) <= departBottom;
 
       // A slot is off the next screen when its slot offset lands outside
       // the destination screen's own rectangle — the `columns`-wide band
       // of offsets landing on real lattice columns, times the rest-screen
-      // row window — AND its departing photo was on the start screen. The
-      // rectangle is measured on the SLOT's destination coordinates: the
-      // linear `itemAt` resolution wraps off-grid column offsets to real
-      // items from neighbouring rows, so membership tests over-flag.
+      // row window — AND it sits on the departing stop's screen. Both
+      // rectangles are measured on the SLOT's coordinates: the linear
+      // `itemAt` resolution wraps off-grid column offsets to real items
+      // from neighbouring rows, so membership tests over-flag.
       bool offNext(int columnOffset, int rowOffset) {
         final inRect =
             (destFocalColumn + columnOffset) >= 0 &&
             (destFocalColumn + columnOffset) < dest.columns &&
             (destFocalRow + rowOffset) >= windowTop &&
             (destFocalRow + rowOffset) <= windowBottom;
-        return !inRect && wasOnStartScreen(departingItem(columnOffset, rowOffset));
+        return !inRect && onDepartScreen(columnOffset, rowOffset);
       }
 
       // Sweep inside the ±3% boundary band the arriving side owns at each

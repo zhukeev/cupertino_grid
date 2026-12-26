@@ -1,3 +1,4 @@
+import 'dart:collection' show UnmodifiableSetView;
 import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect, Size, lerpDouble;
 
@@ -254,6 +255,7 @@ final class PinchMorph extends ChangeNotifier {
     pin = 1;
     _gestureLevel = level;
     _settleGlide.reset();
+    _lastFrame = null;
     _pinchStartFocalRect = this.stops[startStop].tileRect(focalIndex, origin, itemCount).translate(0, -startScroll);
     restScrolls = _restScrollsFor();
   }
@@ -492,9 +494,21 @@ final class PinchMorph extends ChangeNotifier {
   /// Item indices the last emitted frame paints — the visible lattice plus
   /// its margin. Mutated in place inside [frame]; an image cache can keep
   /// the reference and always read the live set (the priority set: what the
-  /// user is looking at decodes first).
-  Set<int> get visibleIndices => Set.unmodifiable(_visibleIndices);
+  /// user is looking at decodes first). A read-only VIEW, not a copy: the
+  /// overlay probes it per sticky-cache entry on every layout, and a copy
+  /// per read turned eviction into O(entries × visible) allocations.
+  /// Snapshot it (`Set.of`) to keep a frame's set past the next frame.
+  Set<int> get visibleIndices => _visibleView;
   final _visibleIndices = <int>{};
+  late final Set<int> _visibleView = UnmodifiableSetView(_visibleIndices);
+
+  /// The frame [frame] emitted most recently — what the overlay last laid
+  /// out — or null before the first frame of a pinch. Lets callers that
+  /// only need the painted geometry (slot bookkeeping right after a
+  /// layout) read it instead of re-running the emitter. It does not track
+  /// state changes since: call [frame] when the current state matters.
+  MorphFrame? get lastFrame => _lastFrame;
+  MorphFrame? _lastFrame;
 
   /// Lower stop of the current interval and the progress towards the next;
   /// progress is 0 when resting on a stop.
@@ -652,11 +666,60 @@ final class PinchMorph extends ChangeNotifier {
   ///   focal's own pinch-start position instead left an off-centre
   ///   focal's band off balance — one bezel ate a clipped column while
   ///   the other kept nearly a full one.
+  ///
+  /// [PinchBandAnchor.focalColumn] replaces both with the landing-column
+  /// line — see [_focalColumnLeftX].
   double _liveFocalLeftX(double cellWidth) {
+    if (style.bandAnchor == PinchBandAnchor.focalColumn && _centerFocal && stops.length > 1) {
+      return _focalColumnLeftX(cellWidth);
+    }
     final start = _pinchStartFocalRect;
     final (leftBezel, rightBezel) = _focalBezels;
     if (leftBezel != rightBezel) return leftBezel ? start.left : start.right - cellWidth;
     return lerpDouble(viewport.width / 2, start.left, cellWidth / start.width)!;
+  }
+
+  /// The [PinchBandAnchor.focalColumn] anchor: the focal cell's left is
+  /// linear in the cell width between its REST lefts on the two stops
+  /// that bracket [cellWidth] — the band scales about the one screen
+  /// point that maps the photo's column on the sparser stop onto its
+  /// landing column on the denser one.
+  ///
+  /// * At every stop the live left IS the rest left, so a release exactly
+  ///   on a stop has no sideways glide left to do.
+  /// * The keep-position landing puts the landing cell inside the span of
+  ///   the cell it came from, so that point lies on the screen — the
+  ///   pinched photo stays under the fingers and both bezels still zoom
+  ///   outward (in) or inward (out); it is not the lean an unrelated
+  ///   landing column produces, which is why the mode needs
+  ///   [_centerFocal].
+  /// * A photo landing on its own bezel has a constant bezel-side edge
+  ///   and one landing on the centre column has the line through `W/2` —
+  ///   the bezel pin and the centre scale fall out as the two ends and
+  ///   the middle of the same rule.
+  ///
+  /// The bracket is read off the cell width, not [level], so the settle
+  /// and the overscale stretch (wider than the sparsest stop — the first
+  /// interval's line simply continues) share one continuous function.
+  /// Rest lefts are re-read per frame: a mid-settle rephase or a reshaped
+  /// [focalIndex] moves them and the anchor must follow.
+  double _focalColumnLeftX(double cellWidth) {
+    var lower = 0;
+    while (lower < stops.length - 2 && cellWidth < stops[lower + 1].tileWidth) {
+      lower++;
+    }
+    final sparser = stops[lower];
+    final denser = stops[lower + 1];
+    final sparserLeft = sparser.tileRect(focalIndex, origin, itemCount).left;
+    final span = sparser.tileWidth - denser.tileWidth;
+    // Degenerate ladders (a viewport too narrow to tell the stops apart)
+    // have no line to ride.
+    if (span.abs() < 1e-9) return sparserLeft;
+    final denserLeft = denser.tileRect(focalIndex, origin, itemCount).left;
+    // Weighted form, not `a + (b − a)·t`: both ends stay bit-exact, so a
+    // stop boundary emits the rest grid with no residue.
+    final t = (cellWidth - denser.tileWidth) / span;
+    return sparserLeft * t + denserLeft * (1 - t);
   }
 
   /// The band's emitted anchor: the live tracked point while the
@@ -786,9 +849,6 @@ final class PinchMorph extends ChangeNotifier {
       restScrolls: restScrolls,
       lowerStop: lowerStop,
       origin: origin,
-      pinchStartStop: stops[startStop],
-      startScroll: startScroll,
-      focalIndex: focalIndex,
       isSectionStart: isSectionStart,
     ).emit();
 
@@ -798,7 +858,7 @@ final class PinchMorph extends ChangeNotifier {
       ..addAll(stableTiles.map((tile) => tile.index))
       ..addAll(overTiles.map((tile) => tile.index));
 
-    return MorphFrame(
+    return _lastFrame = MorphFrame(
       tiles: [...underTiles, ...stableTiles, ...overTiles],
       pills: pills,
       // Mirrored clipTop is the header zone's distance from the real
