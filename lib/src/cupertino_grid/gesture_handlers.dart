@@ -11,8 +11,13 @@ extension _GestureHandlers on _CupertinoGridState {
     // A pinch landing mid-settle/mid-fade must not be ignored — between
     // the release spring (~300 ms) and the overlay fade (140 ms) that was
     // ~600 ms of dead gestures after every zoom. The morph is
-    // interruptible: finalize the pending commit instantly, then begin
-    // the new pinch from the settled grid.
+    // interruptible: a glide still running is caught in the pose it is in;
+    // once the grid has landed and only the overlay's fade is left, finish
+    // that and begin the new pinch from the settled grid.
+    if (_morphActive && _stage == _PinchStage.settling) {
+      _catchSettle();
+      return;
+    }
     if (_morphActive) {
       _finishMorphEarly();
     } else if (_settle.isAnimating) {
@@ -89,12 +94,8 @@ extension _GestureHandlers on _CupertinoGridState {
     );
     _pinchBaseLogTile = _morph.logTileWidthAt(start.toDouble());
     _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    _levelVelocity = 0;
-    _rawOverscale = 1;
-    _lastUpdateLevel = _morph.level;
-    _lastUpdateStamp = 0;
-    _lastUpdateWall = 0;
-    _stage = _PinchStage.tracking;
+    _caughtTarget = null;
+    _startTracking();
     // A new gesture lands on a firm surface — the previous bounce's
     // rebound has no place in the fresh frame.
     if (_edgeSqueeze.value != 1) {
@@ -106,6 +107,44 @@ extension _GestureHandlers on _CupertinoGridState {
     // level — a pinch clamped to the current stop (e.g. zooming out while
     // already densest) renders exactly the resting grid, so mounting the
     // overlay would only fire thumbnail loads and flash placeholders.
+  }
+
+  /// Resets the per-gesture samples to the pose the morph is in and hands
+  /// the level to the fingers.
+  void _startTracking() {
+    _levelVelocity = 0;
+    _rawOverscale = 1;
+    _pinchFromLevel = _morph.level;
+    _pinchFromOverscale = _morph.overscale;
+    _lastUpdateLevel = _morph.level;
+    _lastUpdateStamp = 0;
+    _lastUpdateWall = 0;
+    _stage = _PinchStage.tracking;
+  }
+
+  /// Two fingers landed while the release glide was still running: the
+  /// lattice stops where it is and follows them from there. The density the
+  /// release reported stays committed until this pinch picks another.
+  void _catchSettle() {
+    _settle.stop();
+    // Orphans the commit a just-finished spring may already have queued.
+    _morphEpoch++;
+    _caughtTarget = _settleTarget;
+    _morph.catchSettle();
+    final overscale = _morph.overscale;
+    final rubberBand = widget.style.rubberBand;
+    _pinchBaseLogTile = _morph.logTileWidthAt(_morph.level);
+    if (overscale > 1 && rubberBand > 0) {
+      _pinchBaseLogTile += math.log(overscale) / rubberBand;
+      // The refractory hold would snap the stretch being caught to 1.
+      _refractoryUntil = DateTime.fromMillisecondsSinceEpoch(0);
+    }
+    _startTracking();
+    if (_edgeSqueeze.value != 1) {
+      _edgeSqueeze
+        ..stop()
+        ..value = 1;
+    }
   }
 
   /// Viewport size changed while the morph engine holds stamped geometry —
@@ -264,15 +303,18 @@ extension _GestureHandlers on _CupertinoGridState {
     // travelled: the lift-off wobble — the spread springing back a few
     // pixels as the fingers come up — otherwise reads as a reverse flick
     // and bounces a mostly-travelled transition back to the start stop.
-    final travel = level - _morph.startStop;
+    final travel = level - _pinchFromLevel;
     final momentum = travel * velocity > 0 ? velocity : 0.0;
     // Where the fingers were heading: the release level carried on by its
     // momentum for [PinchMorphStyle.releaseProjection]. A slow release
     // still moving on lands where it was going, not on whichever stop
     // happens to be nearer at lift-off.
     final projected = level + momentum * widget.style.releaseProjection.inMicroseconds / Duration.microsecondsPerSecond;
+    final caught = _caughtTarget;
     final int target;
-    if (fraction < 1e-4) {
+    if (caught != null && travel.abs() < 0.02 && (caught == 0 || _rawOverscale <= 1)) {
+      target = caught;
+    } else if (fraction < 1e-4) {
       target = lower;
     } else if (momentum > widget.style.flickVelocity) {
       target = fraction > widget.style.commitThreshold ? lower + 1 : lower;
@@ -317,7 +359,11 @@ extension _GestureHandlers on _CupertinoGridState {
     // threshold — the "keep zooming at the last zoom" gesture. The settle
     // still lands the largest stop; the host decides what to open for the
     // pinched item and flies it from the emitted rect.
-    if (settleStop == 0 && _rawOverscale >= widget.style.overscaleCommitThreshold) {
+    // A caught stretch has to be pulled further to count: its first release
+    // already reported it.
+    if (settleStop == 0 &&
+        _rawOverscale >= widget.style.overscaleCommitThreshold &&
+        _rawOverscale > _pinchFromOverscale) {
       final launch = _launchFocal(overscaleFocal);
       widget.onOverscaleCommit?.call(
         OverscaleCommit(index: overscaleFocal, rect: launch.$1, overscale: _rawOverscale, targetSize: launch.$2),
@@ -497,8 +543,8 @@ extension _GestureHandlers on _CupertinoGridState {
   }
 
   /// Interrupt path for [_onScaleStart]: a new pinch landed while the
-  /// settle spring or the overlay fade was still running. Both stop where
-  /// they are; the settle target's commit lands synchronously (its density
+  /// overlay fade was still running. Also the reduce-motion commit. Spring
+  /// and fade stop where they are; the settle target's commit lands synchronously (its density
   /// was already applied when the settle began — only the scroll jump and
   /// overlay teardown remain), and control falls through so the new pinch
   /// begins from the settled grid.

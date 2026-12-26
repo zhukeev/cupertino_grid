@@ -163,6 +163,12 @@ final class PinchMorph extends ChangeNotifier {
   /// re-injects a down-then-up dip on release.
   final _SettleGlide _settleGlide = _SettleGlide();
 
+  /// Where a caught glide stood relative to the fingers-down pose — see
+  /// [catchSettle]. Zero for a pinch that started at rest.
+  Offset _catchShift = Offset.zero;
+  double _catchHeaderShift = 0;
+  double _catchLevel = 0;
+
   /// Starts a pinch: stamps the geometry every frame derives from.
   ///
   /// [focalFraction] is the pinch point inside the focal cell (cell units,
@@ -255,6 +261,7 @@ final class PinchMorph extends ChangeNotifier {
     pin = 1;
     _gestureLevel = level;
     _settleGlide.reset();
+    _clearCatch();
     _lastFrame = null;
     _pinchStartFocalRect = this.stops[startStop].tileRect(focalIndex, origin, itemCount).translate(0, -startScroll);
     restScrolls = _restScrollsFor();
@@ -352,7 +359,50 @@ final class PinchMorph extends ChangeNotifier {
     _pinchStartFocalRect = this.stops[startStop].tileRect(focalIndex, origin, itemCount).translate(0, -startScroll);
     restScrolls = _restScrollsFor();
     _settleGlide.reset();
+    _clearCatch();
     notifyListeners();
+  }
+
+  /// New fingers landed while the release glide was still running: hands
+  /// the lattice back to them in the pose it is in, with nothing moving.
+  ///
+  /// The glide has already carried the lattice part of the way from the
+  /// fingers-down pose to the rest layout, so [pin] cannot simply return to
+  /// 1. What the glide added is kept as a shift of the whole band (and of
+  /// the header scroll), which wears off over the next half interval of
+  /// level travel and with [pin] on the next release — every landing stays
+  /// exact. The pinch keeps its photo, start stop and landing phases.
+  void catchSettle() {
+    assert(stops.isNotEmpty, 'call begin() before catchSettle()');
+    final shownRect = _focalSlotRect();
+    final shownHeader = headerScroll;
+    _clearCatch();
+    _settleGlide.reset();
+    pin = 1;
+    _gestureLevel = level;
+    _catchLevel = level;
+    // The header first: the band's clip, and through it the live vertical
+    // pose measured below, follows it.
+    _catchHeaderShift = shownHeader - headerScroll;
+    final liveRect = _focalSlotRect();
+    final dy = shownRect.top - liveRect.top;
+    _catchShift = Offset(shownRect.left - liveRect.left, reversed ? -dy : dy);
+    notifyListeners();
+  }
+
+  void _clearCatch() {
+    _catchShift = Offset.zero;
+    _catchHeaderShift = 0;
+  }
+
+  /// Share of the caught shift still applied: all of it on the frame of the
+  /// catch, none half an interval away from it or at rest.
+  double get _catchWeight => pin * (1 - _smoothstep((level - _catchLevel).abs() / 0.5));
+
+  /// The focal slot's emitted rect right now; the emitter never culls it.
+  Rect _focalSlotRect() {
+    final tiles = frame((_) => false).tiles;
+    return tiles.firstWhere((tile) => tile.columnOffset == 0 && tile.rowOffset == 0).rect;
   }
 
   /// The column phase a commit lands on: leading empty slots that put the
@@ -581,7 +631,7 @@ final class PinchMorph extends ChangeNotifier {
 
   /// Scroll offset the header (and the band edge below it) follows: where it
   /// was at pinch start, easing to the settled stop's rest scroll.
-  double get headerScroll => lerpDouble(restScrolls[settleStop], startScroll, pin)!;
+  double get headerScroll => lerpDouble(restScrolls[settleStop], startScroll, pin)! + _catchHeaderShift * _catchWeight;
 
   /// The focal cell's pinch point on screen: under the fingers while they
   /// are down, gliding to the settled stop's rest position on release.
@@ -729,12 +779,13 @@ final class PinchMorph extends ChangeNotifier {
   /// both exact, and the settle path doesn't curve with the cell size.
   double _emittedFocalLeftX(double cellWidth) {
     final live = _liveFocalLeftX(cellWidth);
-    if (pin >= 1) return live;
+    final caught = _catchShift.dx * _catchWeight;
+    if (pin >= 1) return live + caught;
     final rest = stops[settleStop].tileRect(focalIndex, origin, itemCount);
     final p = _focalPivotFrac;
     final livePoint = live + p * cellWidth;
     final restPoint = rest.left + p * rest.width;
-    return lerpDouble(restPoint, livePoint, pin)! - p * cellWidth;
+    return lerpDouble(restPoint, livePoint, pin)! - p * cellWidth + caught;
   }
 
   /// Everything one morph frame paints: every tile and section pill, back
