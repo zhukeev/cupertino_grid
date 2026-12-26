@@ -12,9 +12,10 @@ void main() {
   group('PinchMorph.timedSwap', () {
     const size = Size(402, 778);
     const count = 4000;
+    const ladder = [1, 3, 5, 16];
 
     PinchMorph begin(int start) {
-      final stops = [for (final c in [1, 3, 5, 16]) MorphGridStop(c, size.width, spacing: 2, aspect: 1)];
+      final stops = [for (final c in ladder) MorphGridStop(c, size.width, spacing: 2, aspect: 1)];
       const focal = 2000;
       final morph = PinchMorph()
         ..begin(
