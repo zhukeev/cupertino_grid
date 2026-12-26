@@ -255,10 +255,12 @@ Invalid values assert at construction.
 | `coverageBlendSpan`         | `0.45`    | How gradually the edge-coverage push eases in.            |
 | `levelSmoothing`            | `0.03`    | Low-pass (seconds) on the pinch level — `0` = raw.        |
 | `rubberBand`                | `1.0`     | Overscale stretch response: 1 tracks the pinch exactly.   |
+| `bandAnchor`                | `centre`  | `focalColumn` keeps the pinched photo under the fingers.  |
 | `settleSpring`              | see below | Release spring — critically damped, ~300 ms settle.       |
 | `commitThreshold`           | `0.18`    | Interval fraction a release must pass to carry on.        |
 | `flickVelocity`             | `2.0`     | Stops/sec at release for momentum to commit.              |
 | `flickStaleDuration`        | `90 ms`   | Age at which a level sample reads as fingers-held-still.  |
+| `releaseProjection`         | `150 ms`  | How far ahead a slow release looks to pick its stop.      |
 | `minEdgeSqueeze`            | `0.94`    | Scale floor of the densest-stop rubber-band.              |
 | `edgeSqueezeGain`           | `0.12`    | How fast the edge squeeze approaches its floor.           |
 | `edgeRefractory`            | `600 ms`  | Cooldown between edge squeezes.                           |
