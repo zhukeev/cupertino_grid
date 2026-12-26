@@ -283,26 +283,24 @@ one per frame (return `null` for the plain cover-fit draw — e.g. to toggle
 morphing off).
 
 ```dart
-final gpu = await GpuImageMorphEffect.load(); // package:image_morph
-final effect = TileMorphEffect.callbacks(
-  paint: gpu.paint,
-  paintPair: gpu.paintPair,
-  flowImage: gpu.flowImage,
-  onDispose: gpu.dispose,
-);
+import 'package:cupertino_grid/gpu_morph.dart';
+
+final effect = await GpuTileMorphEffect.load();
 
 CupertinoGrid(overlayTileEffect: effect, /* ... */);
+// effect.dispose() when the grid is gone.
 ```
 
-[`package:image_morph`](https://github.com/zhukeev/veya_mobile/tree/main/packages/image_morph)
-ships a runtime-shader content morph (focal warp + pixel-granular dissolve).
-`TileMorphEffect.callbacks` adapts any paint functions, so effect packages
-need not depend on `cupertino_grid` — a plain crossfade is a dozen lines.
+`GpuTileMorphEffect` is a runtime-shader content morph: a focal warp plus a
+pixel-granular dissolve for lone tiles, a flow-matched warp for swap pairs.
+For your own effect, implement `TileMorphEffect` or adapt any paint functions
+with `TileMorphEffect.callbacks` — a plain crossfade is a dozen lines.
 Effects only apply to tiles painted via `overlayImageFor`; widget-painted
 tiles keep the plain path. The default (`null`) is the plain crossfade iOS
 Photos itself uses, and the cheapest path: a flow-based effect adds
-per-pair isolate work and shader passes on top of it. Note: runtime shaders don't execute under
-`flutter test`'s rasterizer — evaluate them on a simulator or device.
+per-pair isolate work and shader passes on top of it.
+Judge the look on a simulator or device: `flutter test` runs the shaders,
+but not on the GPU backend your users get.
 
 ## The engine without the widget: PinchMorph
 
