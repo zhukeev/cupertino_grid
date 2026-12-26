@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `package:cupertino_grid/gpu_morph.dart`: `GpuTileMorphEffect`, the
+  runtime-shader `TileMorphEffect` that used to live in the unpublished
+  `image_morph` package. `await GpuTileMorphEffect.load()` plugs straight
+  into `overlayTileEffect`, no `TileMorphEffect.callbacks` wiring. Opt-in:
+  the default stays the plain cover-fit draw.
+
 ## 0.4.0
 
 - `CupertinoGridController` (`CupertinoGrid.controller`): the host-facing

@@ -342,7 +342,8 @@ final class CupertinoGrid extends StatefulWidget {
   /// [TileMorphEffect] instead of a plain [Canvas.drawImageRect].
   /// Widget-painted tiles (no decoded image) are unaffected, and `null`
   /// keeps the plain cover-fit draw (the simple blend look). See
-  /// `package:image_morph` for a runtime-shader implementation; any
+  /// `GpuTileMorphEffect` in `package:cupertino_grid/gpu_morph.dart` for a
+  /// runtime-shader implementation; any
   /// [TileMorphEffect] — crossfade, warp, future styles — plugs in here.
   /// Mutually exclusive with [overlayTileEffectBuilder].
   final TileMorphEffect? overlayTileEffect;
