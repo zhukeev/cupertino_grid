@@ -157,6 +157,7 @@ final class CupertinoGrid extends StatefulWidget {
     this.topClearance = 0,
     this.morphCoverageLeading,
     this.physics,
+    this.scrollCacheExtentFor,
     this.overlayFadeDuration = const Duration(milliseconds: 140),
     this.debugLog,
     this.debugMorphPaint = false,
@@ -440,6 +441,15 @@ final class CupertinoGrid extends StatefulWidget {
   /// data source is exhausted so the elastic pull stops reading as "more
   /// to load". Defaults to [AlwaysScrollableScrollPhysics].
   final ScrollPhysics? physics;
+
+  /// How far past the viewport the resting grid keeps rows built, for a
+  /// given column count — defaults to one viewport on each side at every
+  /// stop. Rows built ahead are ready when a scroll reaches them, and every
+  /// one of their tiles is built and asks for its image now: at a dense
+  /// stop one viewport of cache is several hundred tiles nobody sees yet.
+  /// Return a smaller extent there. The extent of the committed stop
+  /// applies; a morph paints its own tiles and is not affected.
+  final ScrollCacheExtent Function(int columns)? scrollCacheExtentFor;
 
   /// How long the morph overlay takes to fade out after a commit lands.
   final Duration overlayFadeDuration;
@@ -981,7 +991,7 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
         physics: gridLocked
             ? const NeverScrollableScrollPhysics()
             : (widget.physics ?? const AlwaysScrollableScrollPhysics()),
-        scrollCacheExtent: const ScrollCacheExtent.viewport(1.0),
+        scrollCacheExtent: widget.scrollCacheExtentFor?.call(stop.columns) ?? const ScrollCacheExtent.viewport(1.0),
         slivers: [
           ...?widget.leadingSlivers?.call(context),
           if (widget.headerBuilder != null)
