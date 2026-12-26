@@ -7,6 +7,14 @@
   `image_morph` package. `await GpuTileMorphEffect.load()` plugs straight
   into `overlayTileEffect`, no `TileMorphEffect.callbacks` wiring. Opt-in:
   the default stays the plain cover-fit draw.
+- `CupertinoGrid.scrollCacheExtentFor`: how far past the viewport the
+  resting grid keeps rows built, for a given column count. The default
+  stays one viewport on each side at every stop. Rows built ahead are
+  ready when a scroll reaches them, and every one of their tiles is built
+  and asks for its image at once, so a dense stop can return a smaller
+  extent, e.g. `ScrollCacheExtent.viewport(0.25)`. The extent of the
+  committed stop applies; a morph paints its own tiles and is not
+  affected.
 
 ## 0.4.0
 
