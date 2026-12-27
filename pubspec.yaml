@@ -32,3 +32,5 @@ flutter:
   shaders:
     - shaders/tile_morph.frag
     - shaders/flow_match.frag
+    - shaders/tone_swap.frag
+    - shaders/flow_smooth.frag

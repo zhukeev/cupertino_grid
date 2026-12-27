@@ -15,6 +15,7 @@ import 'morph_grid_stop.dart';
 import 'pinch_morph_style.dart';
 import 'pinch_morph.dart';
 import 'tile_morph_effect.dart';
+import 'tile_tone.dart';
 
 part 'cupertino_grid/gesture_handlers.dart';
 part 'cupertino_grid/grid_controller.dart';
@@ -498,6 +499,9 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   /// whether it is heading to the denser stop's photos.
   int _swapInterval = -1;
   bool _swapToDenser = false;
+
+  /// Whether the pinch entered the interval from its denser stop.
+  bool _swapFromDenser = false;
 
   /// Hands the overlay off to the real grid after commit: a short hold (so
   /// its tiles can pick up their thumbnails) then a fade.

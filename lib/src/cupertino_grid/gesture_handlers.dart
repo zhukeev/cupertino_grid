@@ -71,6 +71,7 @@ extension _GestureHandlers on _CupertinoGridState {
 
     _photoSwap.stop();
     _swapInterval = -1;
+    _morph.swapInterval = null;
     _morph.begin(
       stops: stops,
       startStop: start,
@@ -115,22 +116,29 @@ extension _GestureHandlers on _CupertinoGridState {
   void _drivePhotoSwap() {
     final duration = widget.style.photoSwapDuration;
     if (_stage == _PinchStage.idle || _morph.stops.isEmpty) return;
+    _morph.swapInterval = _photoSwap.isAnimating ? _swapInterval : null;
     if (duration <= Duration.zero) {
       _morph.timedSwap = null;
       return;
     }
     final (lower, progress) = _morph.interval;
+    final landing = _stage == _PinchStage.settling && (_settleTarget == lower || _settleTarget == lower + 1);
     if (lower != _swapInterval) {
       // A new interval begins with the photos of the stop it was entered
       // from.
       _swapInterval = lower;
       _swapToDenser = progress > 0.5;
+      _swapFromDenser = _swapToDenser;
       _photoSwap.value = _swapToDenser ? 1 : 0;
       _morph.timedSwap = _photoSwap.value;
       return;
     }
-    // The dead zone keeps fingers resting on the middle from flipping it.
-    final toDenser = _swapToDenser ? progress > 0.48 : progress > 0.52;
+    // The photos change with the slide of the cells, so they start where it
+    // starts, on the side the pinch came from. The dead zone keeps fingers
+    // resting there from flipping them. Once released, the target decides.
+    final lead = widget.style.reflowWindow * 0.4;
+    final start = _swapFromDenser ? 0.5 + lead : 0.5 - lead;
+    final toDenser = landing ? _settleTarget > lower : progress > (_swapToDenser ? start - 0.02 : start + 0.02);
     if (toDenser == _swapToDenser) return;
     _swapToDenser = toDenser;
     unawaited(
@@ -138,6 +146,18 @@ extension _GestureHandlers on _CupertinoGridState {
           .animateTo(toDenser ? 1 : 0, duration: duration * (toDenser ? 1 - _photoSwap.value : _photoSwap.value))
           .then((_) {}, onError: (_) {}),
     );
+  }
+
+  /// How far past a stop the fingers may be while the grid waits there for
+  /// its photos. Further on they are clearly headed elsewhere.
+  static const _swapHold = 0.35;
+
+  /// Fingers rarely stop exactly on a stop. The next interval has no room for
+  /// a swap of this one, so while it runs a small overshoot stays at the stop.
+  double _heldForSwap(double level) {
+    final swapping = _morph.swapInterval;
+    if (swapping == null || level < swapping - _swapHold || level > swapping + 1 + _swapHold) return level;
+    return level.clamp(swapping.toDouble(), swapping + 1.0);
   }
 
   /// Resets the per-gesture samples to the pose the morph is in and hands
@@ -267,7 +287,7 @@ extension _GestureHandlers on _CupertinoGridState {
     // clock, stripping the shimmer while deliberate travel feels instant.
     final stamp = details.sourceTimeStamp?.inMicroseconds ?? 0;
     _morph.trackLevel(
-      level,
+      _heldForSwap(level),
       dtSeconds: stamp != 0 && _lastUpdateStamp != 0 && stamp != _lastUpdateStamp
           ? (stamp - _lastUpdateStamp).abs() / Duration.microsecondsPerSecond
           : null,
