@@ -500,6 +500,9 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   int _swapInterval = -1;
   bool _swapToDenser = false;
 
+  /// Whether the pinch entered the interval from its denser stop.
+  bool _swapFromDenser = false;
+
   /// Hands the overlay off to the real grid after commit: a short hold (so
   /// its tiles can pick up their thumbnails) then a fade.
   late final AnimationController _overlayFade;

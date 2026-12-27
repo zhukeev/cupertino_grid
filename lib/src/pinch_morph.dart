@@ -175,14 +175,12 @@ final class PinchMorph extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Keeps a timed swap inside what the ends of an interval allow: a stop
-  /// shows only its own photos, however little time the swap has had.
-  static double _boundSwap(double progress, double swap) {
-    const ease = 0.12;
-    final most = _smoothstep((progress - _boundaryBand) / ease);
-    final least = _smoothstep((progress - (1 - _boundaryBand - ease)) / ease);
-    return swap.clamp(least, most);
-  }
+  /// The interval (its lower stop) whose timed swap is still running, or null.
+  ///
+  /// A pinch can reach a stop before the swap is over. The interval then stays
+  /// current, a hair short of the stop, so the photos can finish changing over
+  /// cells that already stand where they belong.
+  int? swapInterval;
 
   /// Where a caught glide stood relative to the fingers-down pose — see
   /// [catchSettle]. Zero for a pinch that started at rest.
@@ -585,6 +583,10 @@ final class PinchMorph extends ChangeNotifier {
   /// Lower stop of the current interval and the progress towards the next;
   /// progress is 0 when resting on a stop.
   (int, double) get interval {
+    final swapping = swapInterval;
+    if (swapping != null && swapping < stops.length - 1 && level >= swapping && level <= swapping + 1) {
+      return (swapping, (level - swapping).clamp(1e-4, 1 - 1e-4));
+    }
     final lower = math.min(level.floor(), stops.length - 1);
     final progress = level - lower;
     return (lower, progress < 1e-6 || lower == stops.length - 1 ? 0.0 : progress);
@@ -896,7 +898,7 @@ final class PinchMorph extends ChangeNotifier {
     final reflowCrossfade = _midpointRamp(progress, style.reflowWindow);
     final swap = _timedSwap;
     final crossfade = swap != null
-        ? _boundSwap(progress, swap)
+        ? (progress == 0 ? 0.0 : swap)
         : zoomIn
         ? math.pow(reflowCrossfade, style.crossfadeEase).toDouble()
         : 1 - math.pow(1 - reflowCrossfade, style.crossfadeEase).toDouble();

@@ -16,6 +16,8 @@ final class _Recorder implements TonedTileMorphEffect {
     required ui.Image to,
     required TileTone? fromTone,
     required TileTone? toTone,
+    required ui.Image? flow,
+    required double flowShare,
     required ui.Rect rect,
     required double t,
   }) => pairs.add((from: from, to: to, fromTone: fromTone, toTone: toTone));
@@ -131,7 +133,7 @@ void main() {
       expect(pair.fromTone!.mean.$1, closeTo(grey(pair.from), .01));
       expect(pair.toTone!.mean.$1, closeTo(grey(pair.to), .01));
     }
-    expect(effect.flows, 0);
+    expect(effect.flows, greaterThan(0), reason: 'these tiles are large enough to show movement');
 
     await one.up();
     await two.up();

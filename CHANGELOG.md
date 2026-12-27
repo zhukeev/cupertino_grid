@@ -3,19 +3,20 @@
 ## Unreleased
 
 - `package:cupertino_grid/gpu_morph.dart`: `GpuToneSwapEffect`, a calmer
-  effect for photos that swap places. The colours of the two photos meet
-  first, then one dissolves into the other. Nothing moves inside a photo, so
-  a face or a horizon never tears. Two texture reads per pixel and no work per
-  pair, against about a dozen reads and a match per pair in
-  `GpuTileMorphEffect`, which stays as it was.
+  effect for photos that swap places. The content of one photo glides toward
+  what looks alike in the other while their colours meet. The movement is
+  averaged over about the size of a face, so a face or a horizon travels in
+  one piece and does not tear. Three texture reads per pixel, against about a
+  dozen in `GpuTileMorphEffect`, which stays as it was.
 - `TonedTileMorphEffect` and `TileTone`: a custom effect can ask for the
   average colour and contrast of both photos of a swap. The grid measures all
   photos of a swap together, in one small offscreen pass.
 - `PinchMorphStyle.photoSwapDuration` (opt-in, default `Duration.zero`): the
-  photos of two densities change over on time once the pinch passes the
-  middle, instead of following the fingers. Fingers held still no longer
-  hold two photos half blended. Cell sizes and positions still follow the
-  pinch.
+  photos of two densities change over on time, starting as the cells slide to
+  the other density, instead of following the fingers. A quick pinch still
+  shows the whole swap, and fingers held still no longer hold two photos half
+  blended. Cell sizes and positions follow the pinch; a small overshoot past
+  a density waits there until its photos have changed.
 - Fix: a pinch that lands while the release glide is still running catches
   the grid in the pose it is in and carries on from there. Before, the grid
   jumped to the end of the glide first. Released without moving, it lands

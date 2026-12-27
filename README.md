@@ -305,9 +305,9 @@ CupertinoGrid(overlayTileEffect: effect, /* ... */);
 
 `GpuTileMorphEffect` is a runtime-shader content morph: a focal warp plus a
 pixel-granular dissolve for lone tiles, a flow-matched warp for swap pairs.
-`GpuToneSwapEffect` loads the same way and is the calmer choice: the colours
-of the two photos meet first, then one dissolves into the other, and nothing
-moves inside a photo. Pair it with
+`GpuToneSwapEffect` loads the same way and is the calmer choice: whole parts
+of a photo glide toward what looks alike in the other one while their colours
+meet, so a face does not tear. Pair it with
 `PinchMorphStyle(photoSwapDuration: Duration(milliseconds: 250))`.
 For your own effect, implement `TileMorphEffect` or adapt any paint functions
 with `TileMorphEffect.callbacks` — a plain crossfade is a dozen lines.

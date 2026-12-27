@@ -99,10 +99,11 @@ final class PinchMorphStyle {
   /// How long the photo swap takes when it runs on time instead of on the
   /// fingers. [Duration.zero] (the default) ties it to the pinch: fingers
   /// held still inside the reflow window hold both photos half blended.
-  /// Above zero the swap starts when the pinch passes the middle between
-  /// two stops and always runs to its end; turning back past the middle
-  /// reverses it. The sizes and positions of the cells still follow the
-  /// fingers, and [crossfadeEase] does not apply.
+  /// Above zero the swap starts as the cells begin to slide to the other stop,
+  /// just before the middle, and always runs to its end, also through the
+  /// release glide; going back to where it started reverses it. The sizes and
+  /// positions of the cells still follow the fingers, and [crossfadeEase] does
+  /// not apply.
   final Duration photoSwapDuration;
 
   /// Share of the interval past the coverage crossing over which the

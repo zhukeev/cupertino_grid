@@ -451,6 +451,13 @@ final class _FlowFieldCache {
   final void Function() _onLanded;
 
   final _fields = <(int, int), ui.Image>{};
+
+  /// Where each pair's swap stood when its field was first painted.
+  final _since = <(int, int), double>{};
+
+  /// Part of a swap over which a field that has just landed takes hold.
+  static const _easeIn = 0.25;
+
   final _pending = <(int, int)>{};
   int _generation = 0;
 
@@ -459,6 +466,14 @@ final class _FlowFieldCache {
   static const _maxInFlight = 6;
 
   ui.Image? operator []((int, int) key) => _fields[key];
+
+  /// How much of the field of [key] applies with its swap at [t]: all of it
+  /// when the field was there from the start, eased in when it landed later.
+  double share((int, int) key, double t) {
+    if (!_fields.containsKey(key)) return 0;
+    final since = _since[key] ??= t < 0.02 ? -1 : t;
+    return since < 0 ? 1 : ((t - since).abs() / _easeIn).clamp(0.0, 1.0);
+  }
 
   /// Kicks off the field for a just-discovered swap pair — the pair morphs
   /// with it on later frames; until it lands the shader falls back to a
@@ -506,6 +521,7 @@ final class _FlowFieldCache {
       field.dispose();
     }
     _fields.clear();
+    _since.clear();
     _pending.clear();
     _generation++;
   }
@@ -726,6 +742,10 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
 
   /// Flow fields of the current swap pairs.
   late final _flows = _FlowFieldCache(markNeedsLayout);
+
+  /// Below this width movement inside a photo cannot be seen, and a screen has
+  /// too many tiles to compute a field for each.
+  static const _minFlowExtent = 56.0;
 
   /// Tones of the photos in the current swap pairs, for effects that use them.
   late final _tones = _ToneCache(markNeedsPaint);
@@ -1010,7 +1030,8 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
         _tones
           ..want(departing.$1, departing.$2)
           ..want(tile.index, image);
-      } else {
+      }
+      if (effect is! TonedTileMorphEffect || tile.rect.width >= _minFlowExtent) {
         _flows.ensure(swapKey, departing.$2, image, effect);
       }
       _ops.add(_OverlayPaintOp.image(tile, image, debugColor, morphFrom: departing.$2, swapKey: swapKey));
@@ -1294,6 +1315,8 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
           to: image,
           fromTone: _tones[departing],
           toTone: _tones[arriving],
+          flow: _flows[op.swapKey!],
+          flowShare: _flows.share(op.swapKey!, op.opacity),
           rect: dst,
           t: op.opacity.clamp(0.0, 1.0),
         );

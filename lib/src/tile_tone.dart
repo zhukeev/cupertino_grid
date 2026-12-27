@@ -91,17 +91,22 @@ final class TileTone {
 /// A [TileMorphEffect] whose swap pairs also use the tone of both photos.
 ///
 /// The grid measures the photos of a swap when it begins and calls
-/// [paintTonedPair] in place of [paintPair]; [flowImage] is never called.
+/// [paintTonedPair] in place of [paintPair]. [flowImage] is asked only for
+/// tiles large enough to show movement.
 abstract interface class TonedTileMorphEffect implements TileMorphEffect {
   /// Paints [from] turning into [to] in [rect]; [t] is the swap's progress
   /// (0..1). A tone is null until its photo is measured, for the first few
-  /// frames of a swap: paint the photo as it is then.
+  /// frames of a swap: paint the photo as it is then. [flow] is null until
+  /// [flowImage] has answered; [flowShare] then rises from 0 to 1, so a field
+  /// that arrives halfway through a swap does not make the photo jump.
   void paintTonedPair(
     ui.Canvas canvas, {
     required ui.Image from,
     required ui.Image to,
     required TileTone? fromTone,
     required TileTone? toTone,
+    required ui.Image? flow,
+    required double flowShare,
     required ui.Rect rect,
     required double t,
   });

@@ -51,6 +51,8 @@ void main() {
     const dark = ui.Color(0xFF202840), light = ui.Color(0xFFD0B080);
     final from = await _solid(dark), to = await _solid(light);
     final [fromTone, toTone] = await TileTone.measure([from, to]);
+    final flow = await effect.flowImage(from, to);
+    expect(flow, isNotNull);
 
     Future<ui.Color> at(double t, {bool measured = true}) async => _centre(
       await _record(
@@ -60,6 +62,8 @@ void main() {
           to: to,
           fromTone: measured ? fromTone : null,
           toTone: measured ? toTone : null,
+          flow: flow,
+          flowShare: 1,
           rect: const ui.Rect.fromLTWH(0, 0, 32, 32),
           t: t,
         ),
