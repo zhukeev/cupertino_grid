@@ -115,6 +115,22 @@ fully offscreen: a centre-scaled interior focal legitimately slides past
 a bezel mid-gesture, and dropping the tile would break position reads
 (the emitted-rect cull and the slot window both exempt slot `(0,0)`).
 
+### Catching the release glide
+
+Fingers that land while the glide runs (`_PinchStage.settling`) take the
+lattice over as it stands: `PinchMorph.catchSettle()` returns `pin` to 1 and
+keeps what the glide had added as one uniform shift of the band and of the
+header scroll. The frame of the catch is identical to the one before it.
+
+- The shift is weighted `pin·(1 − smoothstep(|level − catchLevel| / 0.5))`:
+  zero half an interval away and zero at rest, so landings stay exact and the
+  anchor rules above hold again once it has worn off.
+- It shifts the whole band. Never re-anchor single tiles.
+- The pinch keeps its focal photo, start stop and landing phases, wherever the
+  new fingers land. A second focal would need a second set of phases.
+- In `_PinchStage.revealing` the grid has already landed, so a new pinch
+  finishes the fade and begins from rest.
+
 ### Opt-in: `PinchBandAnchor.focalColumn` (keep-position landing only)
 
 `PinchMorphStyle(bandAnchor: PinchBandAnchor.focalColumn)` replaces the
@@ -343,6 +359,8 @@ treat `rect` as "what was last on screen", not "the user's spread".
   `centerScale` drift (5 → 16 from column 3: 213.1 vs rest 277.0).
 - `test/timed_photo_swap_test.dart` — the opt-in timed swap: exact endpoints,
   unchanged geometry, no half-blended photos under held fingers.
+- `test/catch_settle_test.dart` — a caught glide: identical frame at the catch,
+  exact landings after it, both release outcomes in the widget.
 - `test/cupertino_grid_overlay_stack_test.dart` — overlay mount/paint paths
   and the overscale commit: threshold gating, the launch rect's painted
   pose vs the resting-cell fallback, and the `targetSize` decode key.

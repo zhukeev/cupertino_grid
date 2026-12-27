@@ -534,6 +534,15 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   int _morphEpoch = 0;
   double _pinchBaseLogTile = 0;
 
+  /// Level and overscale the current pinch began at: the start stop at rest,
+  /// or the pose a pinch caught mid-glide.
+  double _pinchFromLevel = 0;
+  double _pinchFromOverscale = 1;
+
+  /// The stop a caught glide was heading to — a catch released without
+  /// moving still lands there. Null for a pinch that began at rest.
+  int? _caughtTarget;
+
   /// Smoothed morph-level velocity in stops/sec (+ = towards denser) —
   /// feeds the release commit, see [_flickVelocity].
   double _levelVelocity = 0;

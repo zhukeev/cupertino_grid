@@ -144,6 +144,6 @@ extension _FocalTop on PinchMorph {
         'anchor=${pinchDy.toStringAsFixed(1)}',
       );
     }
-    return focalTop;
+    return focalTop + _catchShift.dy * _catchWeight;
   }
 }

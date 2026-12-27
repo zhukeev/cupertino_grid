@@ -7,6 +7,10 @@
   middle, instead of following the fingers. Fingers held still no longer
   hold two photos half blended. Cell sizes and positions still follow the
   pinch.
+- Fix: a pinch that lands while the release glide is still running catches
+  the grid in the pose it is in and carries on from there. Before, the grid
+  jumped to the end of the glide first. Released without moving, it lands
+  where it was already heading. New engine call: `PinchMorph.catchSettle()`.
 
 ## 0.5.0
 
