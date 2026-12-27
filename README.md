@@ -9,9 +9,13 @@ fingers stays under them — then the grid springs onto the nearest density.
 
 ## Features
 
-- **Focal-point preservation** — the pinched photo tracks the fingers through
-  the whole gesture, including at grid edges and on a reversed
-  (bottom-anchored, iOS-Photos-order) scroll axis.
+- **Focal-point preservation** — vertically the pinched photo stays at the
+  height where the pinch began. Horizontally the grid scales about the screen
+  centre by default, so on a big density jump (16 → 5) a photo away from the
+  centre can leave the screen until the release brings it back. Set
+  `centerFocalOnCommit: true` and `PinchMorphStyle(bandAnchor:
+  PinchBandAnchor.focalColumn)` to keep it under the fingers. Works on a
+  reversed (bottom-anchored, iOS-Photos-order) scroll axis too.
 - **Rigid lattice, local reflow** — cells stay uniform for most of the
   gesture; only a narrow window around each density boundary slides and
   morphs, like Photos' brief shuffle instead of a morph-long dissolve.
@@ -252,6 +256,7 @@ Invalid values assert at construction.
 | --------------------------- | --------- | --------------------------------------------------------- |
 | `reflowWindow`              | `0.25`    | Share of an interval that slides/morphs vs. stays rigid.  |
 | `crossfadeEase`             | `2.0`     | How early the photo swap resolves inside the window.      |
+| `photoSwapDuration`         | `0 ms`    | Runs the photo swap on time; zero ties it to the pinch.   |
 | `coverageBlendSpan`         | `0.45`    | How gradually the edge-coverage push eases in.            |
 | `levelSmoothing`            | `0.03`    | Low-pass (seconds) on the pinch level — `0` = raw.        |
 | `rubberBand`                | `1.0`     | Overscale stretch response: 1 tracks the pinch exactly.   |

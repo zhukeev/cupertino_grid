@@ -69,6 +69,8 @@ extension _GestureHandlers on _CupertinoGridState {
 
     final (minScroll, trailing) = _scrollMetrics(itemCount, current);
 
+    _photoSwap.stop();
+    _swapInterval = -1;
     _morph.begin(
       stops: stops,
       startStop: start,
@@ -107,6 +109,35 @@ extension _GestureHandlers on _CupertinoGridState {
     // level — a pinch clamped to the current stop (e.g. zooming out while
     // already densest) renders exactly the resting grid, so mounting the
     // overlay would only fire thumbnail loads and flash placeholders.
+  }
+
+  /// Starts, reverses or resets the timed photo swap as the level moves.
+  void _drivePhotoSwap() {
+    final duration = widget.style.photoSwapDuration;
+    if (_stage == _PinchStage.idle || _morph.stops.isEmpty) return;
+    if (duration <= Duration.zero) {
+      _morph.timedSwap = null;
+      return;
+    }
+    final (lower, progress) = _morph.interval;
+    if (lower != _swapInterval) {
+      // A new interval begins with the photos of the stop it was entered
+      // from.
+      _swapInterval = lower;
+      _swapToDenser = progress > 0.5;
+      _photoSwap.value = _swapToDenser ? 1 : 0;
+      _morph.timedSwap = _photoSwap.value;
+      return;
+    }
+    // The dead zone keeps fingers resting on the middle from flipping it.
+    final toDenser = _swapToDenser ? progress > 0.48 : progress > 0.52;
+    if (toDenser == _swapToDenser) return;
+    _swapToDenser = toDenser;
+    unawaited(
+      _photoSwap
+          .animateTo(toDenser ? 1 : 0, duration: duration * (toDenser ? 1 - _photoSwap.value : _photoSwap.value))
+          .then((_) {}, onError: (_) {}),
+    );
   }
 
   /// Resets the per-gesture samples to the pose the morph is in and hands
