@@ -491,6 +491,14 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   late final ScrollController _ownedScrollController;
   late final AnimationController _settle;
 
+  /// Runs the photo swap on time — see [PinchMorphStyle.photoSwapDuration].
+  late final AnimationController _photoSwap;
+
+  /// The interval [_photoSwap] belongs to (its lower stop), -1 for none, and
+  /// whether it is heading to the denser stop's photos.
+  int _swapInterval = -1;
+  bool _swapToDenser = false;
+
   /// Hands the overlay off to the real grid after commit: a short hold (so
   /// its tiles can pick up their thumbnails) then a fade.
   late final AnimationController _overlayFade;
@@ -701,6 +709,8 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
     widget.scrollController?.addListener(_updateScrollOffset);
     widget.controller?._attach(this);
     _settle = AnimationController.unbounded(vsync: this)..addListener(_onSettleTick);
+    _photoSwap = AnimationController(vsync: this)..addListener(() => _morph.timedSwap = _photoSwap.value);
+    _morph.addListener(_drivePhotoSwap);
     _edgeSqueeze = AnimationController.unbounded(vsync: this, value: 1);
     _overlayFade = AnimationController(vsync: this, duration: widget.overlayFadeDuration);
     _overlayFadeCurve = CurvedAnimation(
@@ -760,6 +770,7 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   @override
   void dispose() {
     _settle.dispose();
+    _photoSwap.dispose();
     _edgeSqueeze.dispose();
     _overlayFadeCurve.dispose();
     _overlayFade.dispose();

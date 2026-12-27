@@ -59,6 +59,12 @@ leftmost photo to column 11 on a 5→16 pinch (reachable answer: column 1).
 - `crossfade` — photo swap, on the style's own early-eased window so tiles stay
   crisp.
 
+`PinchMorphStyle.photoSwapDuration` above zero (opt-in) runs `crossfade` on
+time instead: `PinchMorph.timedSwap`, driven by the widget, starts at the
+middle of the interval and always finishes, so fingers held still never hold
+two photos half blended. `_boundSwap` clamps it near both ends — endpoints stay
+exact however fast the pinch crosses. Geometry is not affected.
+
 Emitted positions do not blend at all: both stops' slot spaces anchor the
 same focal slot, so their difference is a uniform translation. The band is
 ONE rigid lattice — every slot emits at
@@ -335,6 +341,8 @@ treat `rect` as "what was last on screen", not "the user's spread".
   `focalColumn` mode against `tool/zoom_theory/zoom_predictor.dart` (focal
   left/width/top, landing columns, items at stops), plus the recorded
   `centerScale` drift (5 → 16 from column 3: 213.1 vs rest 277.0).
+- `test/timed_photo_swap_test.dart` — the opt-in timed swap: exact endpoints,
+  unchanged geometry, no half-blended photos under held fingers.
 - `test/cupertino_grid_overlay_stack_test.dart` — overlay mount/paint paths
   and the overscale commit: threshold gating, the launch rect's painted
   pose vs the resting-cell fallback, and the `targetSize` decode key.
