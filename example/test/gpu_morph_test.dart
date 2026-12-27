@@ -44,4 +44,40 @@ void main() {
     expect(await _centre(lone), _red);
     expect(await _centre(landed), _blue);
   });
+
+  test('GpuToneSwapEffect starts on one photo, ends on the other and stays between them', () async {
+    final TonedTileMorphEffect effect = await GpuToneSwapEffect.load();
+    addTearDown(effect.dispose);
+    const dark = ui.Color(0xFF202840), light = ui.Color(0xFFD0B080);
+    final from = await _solid(dark), to = await _solid(light);
+    final [fromTone, toTone] = await TileTone.measure([from, to]);
+
+    Future<ui.Color> at(double t, {bool measured = true}) async => _centre(
+      await _record(
+        (canvas) => effect.paintTonedPair(
+          canvas,
+          from: from,
+          to: to,
+          fromTone: measured ? fromTone : null,
+          toTone: measured ? toTone : null,
+          rect: const ui.Rect.fromLTWH(0, 0, 32, 32),
+          t: t,
+        ),
+      ),
+    );
+
+    for (final measured in const [true, false]) {
+      expect(await at(0, measured: measured), dark);
+      expect(await at(1, measured: measured), light);
+    }
+    // Colour first: a quarter of the way the content is still the departing
+    // photo's, and only the recolouring has made it brighter.
+    expect((await at(.25)).r, greaterThan((await at(.25, measured: false)).r + .05));
+    var last = -1.0;
+    for (var t = 0.0; t <= 1; t += .1) {
+      final red = (await at(t)).r;
+      expect(red, greaterThanOrEqualTo(last - .005), reason: 'no flicker on the way, at $t');
+      last = red;
+    }
+  });
 }

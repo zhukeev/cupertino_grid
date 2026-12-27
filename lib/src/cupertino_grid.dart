@@ -15,6 +15,7 @@ import 'morph_grid_stop.dart';
 import 'pinch_morph_style.dart';
 import 'pinch_morph.dart';
 import 'tile_morph_effect.dart';
+import 'tile_tone.dart';
 
 part 'cupertino_grid/gesture_handlers.dart';
 part 'cupertino_grid/grid_controller.dart';

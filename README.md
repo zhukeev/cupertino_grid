@@ -305,12 +305,17 @@ CupertinoGrid(overlayTileEffect: effect, /* ... */);
 
 `GpuTileMorphEffect` is a runtime-shader content morph: a focal warp plus a
 pixel-granular dissolve for lone tiles, a flow-matched warp for swap pairs.
+`GpuToneSwapEffect` loads the same way and is the calmer choice: the colours
+of the two photos meet first, then one dissolves into the other, and nothing
+moves inside a photo. Pair it with
+`PinchMorphStyle(photoSwapDuration: Duration(milliseconds: 250))`.
 For your own effect, implement `TileMorphEffect` or adapt any paint functions
 with `TileMorphEffect.callbacks` — a plain crossfade is a dozen lines.
 Effects only apply to tiles painted via `overlayImageFor`; widget-painted
 tiles keep the plain path. The default (`null`) is the plain crossfade iOS
 Photos itself uses, and the cheapest path: a flow-based effect adds
-per-pair isolate work and shader passes on top of it.
+per-pair isolate work and shader passes on top of it. Implement
+`TonedTileMorphEffect` to get the average colour and contrast of both photos.
 Judge the look on a simulator or device: `flutter test` runs the shaders,
 but not on the GPU backend your users get.
 

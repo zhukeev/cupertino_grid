@@ -20,3 +20,4 @@ export 'src/far_edge_clamp_physics.dart' show FarEdgeClampScrollPhysics;
 export 'src/reverse_refresh.dart' show CupertinoReverseRefresh;
 export 'src/tile_morph_effect.dart'
     show TileMorphEffect, TileMorphEffectBuilder, TileMorphFlowImage, TileMorphPaint, TileMorphPaintPair;
+export 'src/tile_tone.dart' show TileTone, TonedTileMorphEffect;

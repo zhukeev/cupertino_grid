@@ -511,6 +511,59 @@ final class _FlowFieldCache {
   }
 }
 
+/// Tones of the photos in swap pairs, keyed by item index.
+///
+/// All photos a layout asks for are measured together after it, so a swap
+/// that begins on a whole screen of tiles costs one small offscreen pass.
+/// A photo keeps its tone while a sharper picture of it arrives.
+final class _ToneCache {
+  _ToneCache(this._onLanded);
+
+  /// Called when tones land — the owner repaints.
+  final void Function() _onLanded;
+
+  final _tones = <int, TileTone>{};
+
+  /// Asked for and not answered. A photo that cannot be measured stays here:
+  /// it paints as it is, and is not tried again on every frame.
+  final _asked = <int>{};
+  final _queue = <int, ui.Image>{};
+  int _generation = 0;
+
+  TileTone? operator [](int index) => _tones[index];
+
+  void want(int index, ui.Image image) {
+    if (!_tones.containsKey(index) && _asked.add(index)) _queue[index] = image;
+  }
+
+  /// Measures what the layout asked for.
+  void flush() {
+    if (_queue.isEmpty) return;
+    final indices = _queue.keys.toList(growable: false);
+    final images = _queue.values.toList(growable: false);
+    _queue.clear();
+    final generation = _generation;
+    unawaited(
+      TileTone.measure(images).then((tones) {
+        if (generation != _generation) return;
+        for (var i = 0; i < indices.length; i++) {
+          _tones[indices[i]] = tones[i];
+        }
+        _asked.removeAll(indices);
+        _onLanded();
+      }, onError: (Object e) => debugPrint('tone measuring failed: $e')),
+    );
+  }
+
+  /// Forgets everything; measurements in flight are dropped on arrival.
+  void clear() {
+    _tones.clear();
+    _asked.clear();
+    _queue.clear();
+    _generation++;
+  }
+}
+
 final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixin<RenderBox, _OverlayChildData> {
   _RenderMorphOverlay({
     required PinchMorph morph,
@@ -674,6 +727,9 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   /// Flow fields of the current swap pairs.
   late final _flows = _FlowFieldCache(markNeedsLayout);
 
+  /// Tones of the photos in the current swap pairs, for effects that use them.
+  late final _tones = _ToneCache(markNeedsPaint);
+
   /// The visible-index set last reported through [onVisibleItemsChanged] —
   /// deduped so the callback only fires when the painted set changes.
   Set<int>? _reportedVisible;
@@ -713,6 +769,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
     _fades.clear();
     _dropImageOps();
     _flows.clear();
+    _tones.clear();
     // Scratch maps hold child boxes between layouts — release them.
     _scratchTiles.clear();
     _scratchPills.clear();
@@ -726,6 +783,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
     _fades.clear();
     _dropImageOps();
     _flows.clear();
+    _tones.clear();
     super.dispose();
   }
 
@@ -763,6 +821,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
       _missStreaks.clear();
       _shownByChild.clear();
       _fades.clear();
+      _tones.clear();
     }
 
     final frame = _morph.frame(_sectionStarts.contains);
@@ -773,6 +832,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
 
     final header = _indexChildren();
     _buildTileOps(frame.tiles, scrollBy);
+    _tones.flush();
     _settleMissStreaks();
     _layoutPills(frame, scrollBy);
     _layoutHeader(header, frame.headerTop);
@@ -946,7 +1006,13 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
         tile.opacity > 0.01 &&
         _scratchPaired.add(slot)) {
       final swapKey = (departing.$1, tile.index);
-      _flows.ensure(swapKey, departing.$2, image, effect);
+      if (effect is TonedTileMorphEffect) {
+        _tones
+          ..want(departing.$1, departing.$2)
+          ..want(tile.index, image);
+      } else {
+        _flows.ensure(swapKey, departing.$2, image, effect);
+      }
       _ops.add(_OverlayPaintOp.image(tile, image, debugColor, morphFrom: departing.$2, swapKey: swapKey));
       return;
     }
@@ -1220,6 +1286,19 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
       final pinch = _morph.focalPoint;
       final focal = Offset((pinch.dx - dst.left) / dst.width, (pinch.dy - dst.top) / dst.height);
       final morphFrom = op.morphFrom;
+      if (morphFrom != null && effect is TonedTileMorphEffect) {
+        final (departing, arriving) = op.swapKey!;
+        effect.paintTonedPair(
+          canvas,
+          from: morphFrom,
+          to: image,
+          fromTone: _tones[departing],
+          toTone: _tones[arriving],
+          rect: dst,
+          t: op.opacity.clamp(0.0, 1.0),
+        );
+        return;
+      }
       if (morphFrom != null) {
         effect.paintPair(
           canvas,
