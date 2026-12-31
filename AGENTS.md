@@ -189,7 +189,16 @@ iOS-confirmed motion, byte-identical goldens.
 
 ## Image gating (next screen)
 
-The morph region is the destination screen's own **rectangle in slot
+**Zooming in, there is no gate:** every slot on screen changes to the arriving
+photo with the swap. The gate below used to hold in both directions, copied
+from the edges of an iOS recording. From 5 to 3 columns it was hardly seen, the
+swap runs on a screen 3.9 cells wide. From 16 to 5 the screen is nine cells
+wide at that moment: a patch of five columns changed (about 30% of the screen),
+the photos around it stayed, and what was left of them (16%) changed in one
+frame at the end. Slots beyond the destination's columns show the photos of the
+neighbouring row, as they do on a zoom out, and slide off by the end.
+
+Zooming out, the morph region is the destination screen's own **rectangle in slot
 space**: the `columns`-wide band of slot offsets that land on the
 lattice's real columns (`0 <= focalColumn + columnOffset < columns`)
 times the focal-anchored rest row window `_TileEmitter.nextScreen`
@@ -210,7 +219,7 @@ rectangle.
 `MorphTile.onNextScreen` carries the rectangle flag — every op at a
 slot shares it, and `MorphTile.arriving` marks the destination
 lattice's content (over-layer ghosts plus the zoom-in under-layer
-arriving carriers) as opposed to departing coverage and stable copies.
+arriving tiles) as opposed to departing coverage and stable copies.
 Every decoded image op inside the rectangle resolves through the tile
 effect — the plugin owns the transition, not an alpha ramp: co-rect
 swap pairs morph through `paintPair` where `arrivingPaints` (rectangle
@@ -243,6 +252,12 @@ different slots) are normal — each photo glides to its own landing cell.
 The rectangle gate is not a deduplication tool: it confines *deformation*
 to the destination footprint; duplicate copies at off-rectangle slots
 simply stay rigid there while the item morphs at its in-rectangle slot.
+
+Flow fields (`_wantFlow` in `morph_overlay.dart`): zooming in, a pair gets its
+field from a tile width of 28 on, before its photos begin to change. The
+arriving tile is in the frame at opacity 0 from the start of the interval, so
+the pair is known by then. Fields are computed a few at a time, nearest to the
+fingers first. Zooming out the tiles shrink, so only tiles from 56 on get one.
 
 ## Phase ownership (controlled columns)
 
@@ -331,7 +346,10 @@ treat `rect` as "what was last on screen", not "the user's spread".
   (item destination-row window; no horizontal gate).
 - `test/pinch_morph_landing_phase_test.dart` — mirrored partial-row landing
   columns (the candidate-scan contract).
-- `test/pinch_morph_window_test.dart` — visible-window emission/culling.
+- `test/pinch_morph_window_test.dart` — visible-window emission/culling, and
+  that a zoom in changes the whole screen with the swap.
+- `test/quick_pinch_swap_test.dart` — the timed swap plays in full, and which
+  tiles get a flow field.
 - `test/cupertino_grid_test.dart` — committed-grid keep-position landings,
   position audits, mid-settle reshape rephasing, edge-pinch parked-margin
   coverage (`coverage floor never drags`), pending landing phase under

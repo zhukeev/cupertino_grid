@@ -9,6 +9,9 @@ final class _Recorder implements TonedTileMorphEffect {
   final painted = <double>[];
   int flows = 0;
 
+  /// The fields asked for before the first pair was painted.
+  int? flowsBeforeSwap;
+
   @override
   void paintTonedPair(
     ui.Canvas canvas, {
@@ -20,7 +23,10 @@ final class _Recorder implements TonedTileMorphEffect {
     required double flowShare,
     required ui.Rect rect,
     required double t,
-  }) => painted.add(t);
+  }) {
+    flowsBeforeSwap ??= flows;
+    painted.add(t);
+  }
 
   @override
   Future<ui.Image?> flowImage(ui.Image from, ui.Image to) async {
@@ -146,6 +152,7 @@ void main() {
     (3, 5, 260.0, 150.0),
     (5, 3, 150.0, 260.0),
     (3, 1, 90.0, 300.0),
+    (16, 5, 90.0, 316.0),
     (5, 16, 300.0, 90.0),
   ]) {
     testWidgets('a quick pinch $start -> $end shows the whole swap', (tester) async {
@@ -160,11 +167,18 @@ void main() {
     });
   }
 
-  testWidgets('tiles too small to show movement get no field', (tester) async {
+  testWidgets('tiles that shrink too small to show movement get no field', (tester) async {
     final (swap, small, _) = await pinch(tester, start: 5, from: 300, to: 90, milliseconds: 300);
     expect(swap, isNotEmpty);
     expect(small.flows, 0);
     final (_, large, _) = await pinch(tester, start: 5, from: 150, to: 260, milliseconds: 300);
     expect(large.flows, greaterThan(0));
+  });
+
+  testWidgets('from 16 columns to 5 the fields are asked for before the photos change', (tester) async {
+    final (swap, effect, landed) = await pinch(tester, start: 16, from: 90, to: 316, milliseconds: 300);
+    expect(landed, 5);
+    expect(swap, isNotEmpty);
+    expect(effect.flowsBeforeSwap, greaterThan(20));
   });
 }
