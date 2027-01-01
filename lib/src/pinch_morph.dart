@@ -812,6 +812,11 @@ final class PinchMorph extends ChangeNotifier {
     return lerpDouble(restPoint, livePoint, pin)! - p * cellWidth + caught;
   }
 
+  /// The leading-edge coverage floor at [level], see [frame].
+  double _coverageClipTopAt(double level, double clipTop) => coverageLeading == null
+      ? clipTop
+      : lerpDouble(clipTop, coverageLeading!, _smoothstep((level - startStop).abs() / style.coverageBlendSpan))!;
+
   /// Everything one morph frame paints: every tile and section pill, back
   /// to front, plus the band bounds.
   ///
@@ -846,13 +851,12 @@ final class PinchMorph extends ChangeNotifier {
     final focalRowDenser = denser.rowOf(focalIndex);
     final focalColumnDenser = denser.columnOf(focalIndex, itemCount);
     final clipTop = math.max(0.0, origin - headerScroll);
+    final heldClipTop = math.max(0.0, origin - startScroll);
     // The leading-edge coverage floor eases from the parked clip to
     // [coverageLeading] as the level leaves the start stop — a leading
     // sliver that only exists at rest (floating chrome) gets covered by
     // tiles mid-gesture with no first-frame jump.
-    final coverageClipTop = coverageLeading == null
-        ? clipTop
-        : lerpDouble(clipTop, coverageLeading!, _smoothstep((level - startStop).abs() / style.coverageBlendSpan))!;
+    final coverageClipTop = _coverageClipTopAt(level, clipTop);
     final bandBottom = viewport.height - trailing;
     // Pinch tracking → in-band clamp → coverage push → release glide —
     // see _resolveFocalTop (pinch_morph/focal_top.dart).
@@ -919,7 +923,15 @@ final class PinchMorph extends ChangeNotifier {
       itemCount: itemCount,
       viewport: viewport,
       clipTop: clipTop,
-      bandBottom: bandBottom,
+      denserEndFocalTop: progress == 0
+          ? focalTop
+          : _focalTopAtDenserEnd(
+              lowerStop: lowerStop,
+              clipTop: heldClipTop,
+              bandBottom: bandBottom,
+              reflowWindow: reflowWindow,
+            ),
+      denserEndClipTop: heldClipTop,
       reversed: reversed,
       progress: progress,
       crossfade: crossfade,

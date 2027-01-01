@@ -244,6 +244,14 @@ The rectangle gate is not a deduplication tool: it confines *deformation*
 to the destination footprint; duplicate copies at off-rectangle slots
 simply stay rigid there while the item morphs at its in-rectangle slot.
 
+Rows past the first and the last row of the denser stop have no cell on the
+next screen either. They fade with the photos that change, unless the lattice
+carries them off the screen by the denser end of the interval
+(`_onScreenAtDenserEnd`, from the pose under the fingers there,
+`_focalTopAtDenserEnd`); those stay solid and slide out. Do not decide it from
+the current tile size or from the edge alone: a list shorter than the screen is
+pulled by no edge, and the inset after the last row is on screen in any list.
+
 The rectangle is right only when the grid lands where it grew to. Under
 `PinchBandAnchor.centerScale` a far zoom (16→5) grows the grid to another
 place than it lands, so the slots that change are not the ones that end up on
@@ -346,6 +354,8 @@ treat `rect` as "what was last on screen", not "the user's spread".
   columns (the candidate-scan contract).
 - `test/pinch_morph_window_test.dart` — visible-window emission/culling, and
   that a zoom in changes exactly the cells of the next screen.
+- `test/pinch_morph_list_end_test.dart` — what a pinch shows past the ends of
+  the list.
 - `test/quick_pinch_swap_test.dart` — the timed swap plays in full, and which
   tiles get a flow field.
 - `test/cupertino_grid_test.dart` — committed-grid keep-position landings,

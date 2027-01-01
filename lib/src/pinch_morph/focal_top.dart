@@ -7,6 +7,35 @@ part of '../pinch_morph.dart';
 /// glide to rest. Extracted so `frame()` reads interval → geometry →
 /// emit.
 extension _FocalTop on PinchMorph {
+  /// The focal cell's top at the denser end of the interval, the fingers still
+  /// down: where the lattice stands once the pinch has reached that stop. It
+  /// stays the same through the interval, so what is decided by it cannot
+  /// change under the fingers.
+  double _focalTopAtDenserEnd({
+    required int lowerStop,
+    required double clipTop,
+    required double bandBottom,
+    required double reflowWindow,
+  }) {
+    final denser = stops[lowerStop + 1];
+    final coverageClipTop = _coverageClipTopAt((lowerStop + 1).toDouble(), clipTop);
+    return _focalTopUnderFingers(
+      larger: stops[lowerStop],
+      denser: denser,
+      progress: 1,
+      reflow: 1,
+      reflowWindow: reflowWindow,
+      cellHeight: denser.tileHeight,
+      strideY: denser.rowStride,
+      clipTop: clipTop,
+      coverageClipTop: coverageClipTop,
+      bandBottom: bandBottom,
+      spacing: denser.spacing,
+      overscale: 1,
+      pin: 1,
+    ).covered;
+  }
+
   /// The focal cell's emitted top this frame.
   double _resolveFocalTop({
     required MorphGridStop larger,
@@ -21,15 +50,83 @@ extension _FocalTop on PinchMorph {
     required double bandBottom,
     required double spacing,
   }) {
-    final settle = stops[settleStop];
-    final restTop = settle.tileTop(focalIndex, origin) - restScrolls[settleStop];
+    final (
+      :uncovered,
+      :pushed,
+      :covered,
+      :coverageBlend,
+      :coverTop,
+      :coverBottom,
+      :rowsAbove,
+      :pinchDy,
+    ) = _focalTopUnderFingers(
+      larger: larger,
+      denser: denser,
+      progress: progress,
+      reflow: reflow,
+      reflowWindow: reflowWindow,
+      cellHeight: cellHeight,
+      strideY: strideY,
+      clipTop: clipTop,
+      coverageClipTop: coverageClipTop,
+      bandBottom: bandBottom,
+      spacing: spacing,
+      overscale: overscale,
+      pin: pin,
+    );
+    final restTop = _settledFocalTop;
+    final focalTop = _settleGlide.resolve(pin: pin, uncoveredTop: uncovered, coverageTop: covered, restTop: restTop);
+    if (PinchMorph.debugTraceEnabled && PinchMorph.debugTrace.length < 2000) {
+      PinchMorph.debugTrace.add(
+        'L=${level.toStringAsFixed(4)} pin=${pin.toStringAsFixed(3)} '
+        'unc=${uncovered.toStringAsFixed(1)} push=${pushed.toStringAsFixed(1)} '
+        'cov=${coverageBlend.toStringAsFixed(3)} covTop=${covered.toStringAsFixed(1)} '
+        'rest=${restTop.toStringAsFixed(1)} out=${focalTop.toStringAsFixed(1)} '
+        'covFloor=${coverTop.toStringAsFixed(1)}/${coverBottom.toStringAsFixed(1)} '
+        'strideY=${strideY.toStringAsFixed(1)} rowsAbove=${rowsAbove.toStringAsFixed(2)} '
+        'anchor=${pinchDy.toStringAsFixed(1)}',
+      );
+    }
+    return focalTop + _catchShift.dy * _catchWeight;
+  }
+
+  /// The focal cell's top at rest on the settled stop.
+  double get _settledFocalTop => stops[settleStop].tileTop(focalIndex, origin) - restScrolls[settleStop];
+
+  /// The first three stages: where the fingers put the focal cell, and where
+  /// the coverage push moves it from there.
+  ({
+    double uncovered,
+    double pushed,
+    double covered,
+    double coverageBlend,
+    double coverTop,
+    double coverBottom,
+    double rowsAbove,
+    double pinchDy,
+  })
+  _focalTopUnderFingers({
+    required MorphGridStop larger,
+    required MorphGridStop denser,
+    required double progress,
+    required double reflow,
+    required double reflowWindow,
+    required double cellHeight,
+    required double strideY,
+    required double clipTop,
+    required double coverageClipTop,
+    required double bandBottom,
+    required double spacing,
+    required double overscale,
+    required double pin,
+  }) {
     // anchor.dy — the pinch point under the fingers while they hold,
     // gliding to the settled stop's rest position on release — derived
     // here so the horizontal half's interval re-derivation stays off the
     // emitted frame's path.
     final pinchDy = pin >= 1
         ? focalPoint.dy
-        : lerpDouble(restTop + focalFraction.dy * settle.tileHeight, focalPoint.dy, pin)!;
+        : lerpDouble(_settledFocalTop + focalFraction.dy * stops[settleStop].tileHeight, focalPoint.dy, pin)!;
     var focalTop = pinchDy - focalFraction.dy * cellHeight;
     // While the fingers are down the focal cell keeps whatever band
     // clipping it had at pinch start — but the gesture may never push it
@@ -131,19 +228,15 @@ extension _FocalTop on PinchMorph {
       if (contentBottom < coverBottom) pushedTop += coverBottom - contentBottom;
     }
     final coverageTop = coverageBlend == 0 ? focalTop : lerpDouble(focalTop, pushedTop, coverageBlend)!;
-    final uncoveredTop = focalTop;
-    focalTop = _settleGlide.resolve(pin: pin, uncoveredTop: focalTop, coverageTop: coverageTop, restTop: restTop);
-    if (PinchMorph.debugTraceEnabled && PinchMorph.debugTrace.length < 2000) {
-      PinchMorph.debugTrace.add(
-        'L=${level.toStringAsFixed(4)} pin=${pin.toStringAsFixed(3)} '
-        'unc=${uncoveredTop.toStringAsFixed(1)} push=${pushedTop.toStringAsFixed(1)} '
-        'cov=${coverageBlend.toStringAsFixed(3)} covTop=${coverageTop.toStringAsFixed(1)} '
-        'rest=${restTop.toStringAsFixed(1)} out=${focalTop.toStringAsFixed(1)} '
-        'covFloor=${coverTop.toStringAsFixed(1)}/${coverBottom.toStringAsFixed(1)} '
-        'strideY=${strideY.toStringAsFixed(1)} rowsAbove=${rowsAbove.toStringAsFixed(2)} '
-        'anchor=${pinchDy.toStringAsFixed(1)}',
-      );
-    }
-    return focalTop + _catchShift.dy * _catchWeight;
+    return (
+      uncovered: focalTop,
+      pushed: pushedTop,
+      covered: coverageTop,
+      coverageBlend: coverageBlend,
+      coverTop: coverTop,
+      coverBottom: coverBottom,
+      rowsAbove: rowsAbove,
+      pinchDy: pinchDy,
+    );
   }
 }
