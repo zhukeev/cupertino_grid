@@ -72,6 +72,26 @@ its photos to other cells at once and jump by up to a cell.
   `focalIndex` directly: the two stops of an interval can show different lists.
 - A pure append keeps every index, so it needs none of this.
 
+## The grid under the overlay while a release glides
+
+A release commits its density at once, but nobody sees the grid before the
+glide has landed. Laid out at once it built a screen of tiles in the first
+frame of the glide and another one where it landed, 30 to 57 ms each on an
+iPhone with a 120 Hz screen.
+
+- **The grid is held** (`_heldGrid`): from the release on it goes on showing
+  the density and the item count it had. Anything that reads the resting grid
+  during a glide, such as its scroll range, asks the held stop.
+- **It is laid out in the tail of the glide**, past `_layoutProgress` (0.9),
+  at the scroll offset the glide lands on. So the scroll offset jumps before
+  the landing; do not take that jump for the landing.
+- **Its tiles are built a few a frame** (`_TileTurns`), those nearest to the
+  middle of the screen first. Tiles wait only when they are laid out there: one
+  that a scroll brings in is built at once.
+- **Every tile on screen is open at the landing.** The grid takes touches from
+  that frame on, and a tap must not meet an empty tile.
+- The grid is not rebuilt when only the overlay changed (`_builtFrom`).
+
 ## The two windows (both eased smoothstep; endpoints always exact)
 
 - `reflow` — vertical + row re-chunk + slot pairing. Adaptive mid-centred
@@ -402,6 +422,8 @@ treat `rect` as "what was last on screen", not "the user's spread".
 - `test/pinch_list_change_test.dart` — a list that changes under a pinch or on
   its release moves nothing that is on screen; `coversEnds: false` at the end
   of a list.
+- `test/landing_tiles_test.dart` — the glide builds no tile, the landing builds
+  them a few a frame, and no tile on screen is empty when it takes touches.
 - `test/quick_pinch_swap_test.dart` — the timed swap plays in full, and which
   tiles get a flow field.
 - `test/cupertino_grid_test.dart` — committed-grid keep-position landings,

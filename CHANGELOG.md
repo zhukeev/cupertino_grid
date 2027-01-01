@@ -44,6 +44,11 @@
   cells in one frame. What is on screen keeps the list it was drawn from, and
   only the density the grid lands on shows the new one. New engine calls:
   `PinchMorph.keepShownList()` and `PinchMorph.showCurrentList()`.
+- Fix: dropped frames on a release and on its landing. The grid under the
+  overlay is laid out once, in the last tenth of the glide, and its tiles are
+  built a few a frame. Before, it was laid out on the release and again on the
+  landing, a screen of tiles in one frame each time. The scroll offset of the
+  landing is now set shortly before the glide ends.
 - Fix: a pinch that lands while the release glide is still running catches
   the grid in the pose it is in and carries on from there. Before, the grid
   jumped to the end of the glide first. Released without moving, it lands

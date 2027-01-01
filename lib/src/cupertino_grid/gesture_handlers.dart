@@ -275,8 +275,8 @@ extension _GestureHandlers on _CupertinoGridState {
   void _reframeMorph() {
     if (!_morphActive && !_settle.isAnimating) return;
     final stops = _buildLadder();
-    final current = _currentStop;
-    final (minScroll, trailing) = _scrollMetrics(widget.itemCount, current);
+    final shown = _heldGrid ?? (stop: _currentStop, itemCount: widget.itemCount);
+    final (minScroll, trailing) = _scrollMetrics(shown.itemCount, shown.stop);
     _morph.reframe(
       viewport: Size(_viewportWidth, _viewportHeight),
       stops: stops,
@@ -458,6 +458,7 @@ extension _GestureHandlers on _CupertinoGridState {
     // of handing the fade a lattice computed on the stale index.
     final settleColumns = _morph.stops[settleStop].columns;
     if (settleColumns != _effectiveColumns) {
+      if (_morphActive && !_reduceMotion) _heldGrid ??= (stop: _currentStop, itemCount: widget.itemCount);
       if (widget.columns == null) {
         _rebuild(() => _internalColumns = settleColumns);
       }
@@ -590,6 +591,7 @@ extension _GestureHandlers on _CupertinoGridState {
       overscale: math.exp(_settleFromLogOverscale * (1 - progress)),
       pin: _settleFromPin * (1 - progress),
     );
+    if (_heldGrid != null && progress > _layoutProgress) _layOutLandedGrid();
   }
 
   /// Re-anchors the settle spring on the pose the UI-thread stall froze
@@ -635,6 +637,7 @@ extension _GestureHandlers on _CupertinoGridState {
     }
     _lastValidScrollOffset = scroll;
     final epoch = _morphEpoch;
+    if (_heldGrid != null) _rebuild(() => _heldGrid = null);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // A new pinch may have finalized this morph before the frame ran —
       // the epoch check keeps the stale jump + fade from clobbering it.
@@ -648,6 +651,7 @@ extension _GestureHandlers on _CupertinoGridState {
       // The grid now sits exactly under the overlay's last frame — it can
       // take taps and scrolls while the overlay fades off it.
       _rebuild(() => _stage = _PinchStage.revealing);
+      _openTilesOnScreen();
       unawaited(
         _overlayFade.forward(from: 0).then((_) {
           if (!mounted || epoch != _morphEpoch) return;
@@ -666,6 +670,66 @@ extension _GestureHandlers on _CupertinoGridState {
         }, onError: (_) {}),
       );
     });
+  }
+
+  /// How much of the glide is over when the landed grid is laid out under the
+  /// overlay. What is left is a few pixels, and time enough for the tiles.
+  static const _layoutProgress = 0.9;
+
+  /// The frames the tiles on screen are built in.
+  static const _openingFrames = 8;
+
+  /// Lays the grid out where the glide is about to land and builds its tiles a
+  /// few a frame, see [_TileTurns]. A glide that is caught meanwhile leaves the
+  /// grid as it is: the overlay covers it until the next landing.
+  void _layOutLandedGrid() {
+    _tileTurns.queueing = true;
+    _rebuild(() => _heldGrid = null);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_stage == _PinchStage.settling && _heldGrid == null) _jumpToClamped(_commitScroll(_settleTarget));
+      // The next frame lays the grid out there.
+      WidgetsBinding.instance
+        ..addPostFrameCallback((_) {
+          if (_heldGrid != null) return;
+          _tileTurns.queueing = false;
+          _scheduleTiles();
+        })
+        ..scheduleFrame();
+    });
+  }
+
+  void _scheduleTiles() {
+    if (_tilesScheduled || _tileTurns.isEmpty) return;
+    _tilesScheduled = true;
+    SchedulerBinding.instance.scheduleFrameCallback(_openTiles);
+  }
+
+  void _openTiles(Duration _) {
+    _tilesScheduled = false;
+    if (!mounted || _heldGrid != null || _tileTurns.isEmpty) return;
+    final (slot, count) = _slotsOnScreen;
+    _tileTurns.open(math.max(8, (count / _openingFrames).ceil()), slot: slot);
+    _scheduleTiles();
+  }
+
+  /// The grid has landed and takes touches, so nothing on screen may wait.
+  void _openTilesOnScreen() {
+    _tileTurns.queueing = false;
+    final (slot, count) = _slotsOnScreen;
+    _tileTurns.open(count, slot: slot);
+    // The rows around the screen may have been left waiting by a glide that was
+    // caught.
+    _scheduleTiles();
+  }
+
+  /// The slot in the middle of the screen and the number of slots on it.
+  (int, int) get _slotsOnScreen {
+    final stop = _currentStop;
+    final scroll = _currentScrollOffset;
+    final first = stop.rowAtY(scroll, _gridOrigin);
+    final rows = stop.rowAtY(scroll + _viewportHeight, _gridOrigin) - first + 1;
+    return ((first * 2 + rows) * stop.columns ~/ 2, rows * stop.columns);
   }
 
   /// Interrupt path for [_onScaleStart]: a new pinch landed while the

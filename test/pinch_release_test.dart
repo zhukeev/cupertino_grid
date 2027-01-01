@@ -104,19 +104,15 @@ void main() {
 
     // Landed, overlay still fading: the tap reaches the photo on screen.
     var ms = 150;
-    while (ms < 1000) {
+    while (ms < 1000 && h.tapped.first == null) {
       await tester.pump(const Duration(milliseconds: 16));
       ms += 16;
-      if (h.scroll.offset != before) break;
+      await tester.tapAt(probe, pointer: 11);
     }
     expect(h.grid.morphActive, isTrue, reason: 'still fading at ${ms}ms');
     // ~416 ms on its own; the tap and drag probes above add their own
     // pumped time. Flutter's default spring tolerance held it past 620 ms.
     expect(ms, lessThan(600), reason: 'the glide should land well before the old ~620 ms');
-    // The jump lands in a post-frame callback; the unlocked grid is built
-    // on the next frame.
-    await tester.pump();
-    await tester.tapAt(probe, pointer: 11);
     final duringFade = h.tapped.first;
     expect(duringFade, isNotNull);
     await tester.pumpAndSettle();

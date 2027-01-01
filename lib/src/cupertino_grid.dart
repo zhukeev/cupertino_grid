@@ -681,6 +681,19 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   /// from [CupertinoGrid.itemCount] and [_phase]. See [_SlotGridModel].
   late final _SlotGridModel _gridModel = _SlotGridModel(this);
 
+  /// The density and the item count the resting grid goes on showing while a
+  /// release glides, null when it shows the committed ones.
+  ///
+  /// The release commits its density at once, but the grid under the overlay
+  /// cannot be seen until the glide has landed. Laid out at once it built a
+  /// screen of tiles in the first frame of the glide, at a scroll offset it was
+  /// about to leave, and another screen where it landed.
+  ({MorphGridStop stop, int itemCount})? _heldGrid;
+
+  /// Tiles of the landed grid that wait to be built. See [_TileTurns].
+  final _tileTurns = _TileTurns();
+  bool _tilesScheduled = false;
+
   /// Item keys the grid last displayed — the diff baseline.
   List<Object?> _syncedKeys = const [];
   int _syncedCount = -1;
@@ -942,7 +955,10 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
         final resized = width != _viewportWidth || height != _viewportHeight;
         _viewportWidth = width;
         _viewportHeight = height;
-        if (resized) _reframeMorph();
+        if (resized) {
+          _reframeMorph();
+          _heldGrid = null;
+        }
         final stop = _currentStop;
         final morphActive = _morphActive;
         // Under a morphing or settling overlay the grid is not what the
@@ -1046,7 +1062,9 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
         physics: gridLocked
             ? const NeverScrollableScrollPhysics()
             : (widget.physics ?? const AlwaysScrollableScrollPhysics()),
-        scrollCacheExtent: widget.scrollCacheExtentFor?.call(stop.columns) ?? const ScrollCacheExtent.viewport(1.0),
+        scrollCacheExtent:
+            widget.scrollCacheExtentFor?.call((_heldGrid?.stop ?? stop).columns) ??
+            const ScrollCacheExtent.viewport(1.0),
         slivers: [
           ...?widget.leadingSlivers?.call(context),
           if (widget.headerBuilder != null)

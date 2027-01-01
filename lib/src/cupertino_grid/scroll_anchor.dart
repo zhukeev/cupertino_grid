@@ -204,7 +204,7 @@ extension _ScrollAnchor on _CupertinoGridState {
     // removal animation can read as meaningful there; they stagger in under
     // the teleported viewport and present as pop-in. Resolve everything at
     // final geometry for this commit.
-    final atomicSwap = suppressHold || !widget.holdScrollAnchor;
+    final atomicSwap = suppressHold || !widget.holdScrollAnchor || _heldGrid != null;
     widget.debugLog?.call(
       'grid:diff +${insertions.length} -${removals.length} '
       'instant=${instantRemovals.length}/${instantInsertions.length} '
