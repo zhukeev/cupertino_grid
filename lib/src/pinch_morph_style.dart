@@ -24,6 +24,23 @@ enum PinchBandAnchor {
   focalColumn,
 }
 
+/// Which stop a release lands on — see [PinchMorphStyle.release].
+enum PinchRelease {
+  /// The stop nearest to where the fingers were heading: a quick pinch is
+  /// carried on past [PinchMorphStyle.commitThreshold], a slow one lands on
+  /// the nearer stop.
+  nearest,
+
+  /// The next stop in the direction the fingers last moved, however short the
+  /// way and however still they are held before they lift. Turning back takes
+  /// the grid, and the photos already changed, back to where they came from.
+  ///
+  /// This is how iOS Photos behaves. [PinchMorphStyle.commitThreshold],
+  /// [PinchMorphStyle.flickVelocity] and [PinchMorphStyle.releaseProjection]
+  /// do not apply.
+  heading,
+}
+
 /// Tunable feel of a [CupertinoGrid] pinch — every knob defaults to the
 /// value tuned against iOS Photos reference footage.
 ///
@@ -31,10 +48,11 @@ enum PinchBandAnchor {
 /// the engine-side half also flows into [PinchMorph.style] if you drive the
 /// morph without the widget. Knobs are grouped:
 ///
-/// - Reflow/crossfade: [reflowWindow], [crossfadeEase], [coverageBlendSpan],
+/// - Reflow/crossfade: [reflowWindow], [crossfadeEase], [photoSwapDuration],
+///   [photoSwapStart], [photoSwapStartIn], [coverageBlendSpan],
 ///   [rubberBand] — how the lattice slides and photos swap mid-gesture.
 /// - Band anchor: [bandAnchor] — which screen point the lattice scales about.
-/// - Release: [settleSpring], [commitThreshold], [flickVelocity],
+/// - Release: [release], [settleSpring], [commitThreshold], [flickVelocity],
 ///   [flickStaleDuration], [releaseProjection] — how the settle lands and how flicks commit.
 /// - Edge squeezes: [minEdgeSqueeze], [edgeSqueezeGain], [edgeRefractory] —
 ///   the rubber-band a pinch at the densest stop gets.
@@ -52,6 +70,9 @@ final class PinchMorphStyle {
     this.reflowWindow = 0.25,
     this.crossfadeEase = 2.0,
     this.photoSwapDuration = Duration.zero,
+    this.photoSwapStart,
+    this.photoSwapStartIn,
+    this.release = PinchRelease.nearest,
     this.coverageBlendSpan = 0.45,
     this.levelSmoothing = 0.03,
     this.rubberBand = 1.0,
@@ -71,6 +92,14 @@ final class PinchMorphStyle {
     this.imageFade = const Duration(milliseconds: 160),
   }) : assert(reflowWindow > 0 && reflowWindow <= 1, 'reflowWindow is a share of an interval: 0 < x <= 1'),
        assert(crossfadeEase > 0, 'crossfadeEase is an exponent: x > 0'),
+       assert(
+         photoSwapStart == null || (photoSwapStart > 0 && photoSwapStart < 1),
+         'photoSwapStart is a share of an interval: 0 < x < 1',
+       ),
+       assert(
+         photoSwapStartIn == null || (photoSwapStartIn > 0 && photoSwapStartIn < 1),
+         'photoSwapStartIn is a share of an interval: 0 < x < 1',
+       ),
        assert(coverageBlendSpan > 0, 'coverageBlendSpan divides into the blend: x > 0'),
        assert(levelSmoothing >= 0, 'levelSmoothing is a filter time constant: x >= 0'),
        assert(rubberBand >= 0, 'rubberBand is a damping factor: x >= 0'),
@@ -100,11 +129,31 @@ final class PinchMorphStyle {
   /// fingers. [Duration.zero] (the default) ties it to the pinch: fingers
   /// held still inside the reflow window hold both photos half blended.
   /// Above zero the swap starts as the cells begin to slide to the other stop,
-  /// just before the middle, and always runs to its end, also through the
-  /// release glide; going back to where it started reverses it. The sizes and
+  /// just before the middle, or at [photoSwapStart], and always runs to its
+  /// end, also through the release glide, which it outruns: a longer swap
+  /// speeds up once the fingers lift. Going back to where it started reverses
+  /// it. The sizes and
   /// positions of the cells still follow the fingers, and [crossfadeEase] does
   /// not apply.
   final Duration photoSwapDuration;
+
+  /// How far into an interval a zoom out begins to change the photos, as a
+  /// share of it. Null (the default) begins as the cells start to slide, just
+  /// before the middle. Only with a [photoSwapDuration] above zero.
+  ///
+  /// iOS Photos begins early: at 0.07 from 3 columns to 5, 0.1 from 5 to 15
+  /// and 0.15 from 1 to 3.
+  final double? photoSwapStart;
+
+  /// [photoSwapStart] of a zoom in, counted from the denser stop.
+  ///
+  /// Small tiles have to grow before a change of photos can be read on them,
+  /// so iOS Photos waits longer here: 0.18 from 5 columns to 3 and 0.38 from
+  /// 15 to 5.
+  final double? photoSwapStartIn;
+
+  /// Which stop a release lands on. The default is [PinchRelease.nearest].
+  final PinchRelease release;
 
   /// Share of the interval past the coverage crossing over which the
   /// coverage push eases in (one-sided: 0 at the crossing, 1 this far into

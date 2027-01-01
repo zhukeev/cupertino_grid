@@ -257,10 +257,13 @@ Invalid values assert at construction.
 | `reflowWindow`              | `0.25`    | Share of an interval that slides/morphs vs. stays rigid.  |
 | `crossfadeEase`             | `2.0`     | How early the photo swap resolves inside the window.      |
 | `photoSwapDuration`         | `0 ms`    | Runs the photo swap on time; zero ties it to the pinch.   |
+| `photoSwapStart`            | `null`    | Where a timed swap begins zooming out; null = the slide.  |
+| `photoSwapStartIn`          | `null`    | The same zooming in, counted from the denser stop.        |
 | `coverageBlendSpan`         | `0.45`    | How gradually the edge-coverage push eases in.            |
 | `levelSmoothing`            | `0.03`    | Low-pass (seconds) on the pinch level — `0` = raw.        |
 | `rubberBand`                | `1.0`     | Overscale stretch response: 1 tracks the pinch exactly.   |
 | `bandAnchor`                | `centerScale` | `focalColumn` keeps the pinched photo under the fingers.  |
+| `release`                   | `nearest` | `heading` lands on the next stop the way the fingers go.  |
 | `settleSpring`              | see below | Release spring — critically damped, ~300 ms settle.       |
 | `commitThreshold`           | `0.18`    | Interval fraction a release must pass to carry on.        |
 | `flickVelocity`             | `2.0`     | Stops/sec at release for momentum to commit.              |
@@ -283,6 +286,20 @@ CupertinoGrid(
     settleSpring: SpringDescription(mass: 1, stiffness: 300, damping: 35),
   ),
   // ...
+)
+```
+
+The zoom of iOS Photos as measured frame by frame (iOS 26 and 27): a release
+goes on in the direction of the fingers, the photos begin to change early and
+on time, and the glide is softer.
+
+```dart
+const PinchMorphStyle(
+  release: PinchRelease.heading,
+  photoSwapDuration: Duration(milliseconds: 600),
+  photoSwapStart: 0.1,
+  photoSwapStartIn: 0.3,
+  settleSpring: SpringDescription(mass: 1, stiffness: 154, damping: 25),
 )
 ```
 

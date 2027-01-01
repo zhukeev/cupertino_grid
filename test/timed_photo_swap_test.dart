@@ -2,7 +2,7 @@ import 'dart:ui' show Offset, Size;
 
 import 'package:cupertino_grid/cupertino_grid.dart';
 import 'package:flutter/rendering.dart' show OpacityLayer;
-import 'package:flutter/widgets.dart' show Color, ColoredBox;
+import 'package:flutter/widgets.dart' show Color, ColoredBox, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' show MaterialApp, Scaffold;
 
@@ -111,6 +111,126 @@ void main() {
 
     testWidgets('a timed swap finishes under held fingers', (tester) async {
       expect(await heldBlends(tester, const Duration(milliseconds: 200)), 0);
+    });
+
+    /// Blended tiles in the frame on screen.
+    int blends(WidgetTester tester) =>
+        tester.layers.whereType<OpacityLayer>().where((l) => l.alpha! > 0 && l.alpha! < 255).length;
+
+    /// Starts a pinch on 5 columns and returns what moves both fingers to a
+    /// share of their first spread and lets 16 ms frames pass, reporting the
+    /// most blended tiles seen on the way, and what lifts them.
+    Future<(Future<int> Function(double scale, int frames), Future<void> Function())> pinchFrom5(
+      WidgetTester tester,
+      PinchMorphStyle style,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CupertinoGrid(
+              itemCount: 3000,
+              columnCounts: const [3, 5, 16],
+              initialColumns: 5,
+              style: style,
+              itemBuilder: (context, index, targetSize) => const ColoredBox(color: Color(0xFF2266AA)),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final f1 = await tester.startGesture(const Offset(300, 300));
+      final f2 = await tester.startGesture(const Offset(500, 300));
+      await tester.pump();
+      var from = 1.0;
+      Future<int> to(double scale, int frames) async {
+        var most = 0;
+        for (var i = 1; i <= frames; i++) {
+          final x = 100 * (from + (scale - from) * (i / 5).clamp(0, 1));
+          await f1.moveTo(Offset(400 - x, 300));
+          await f2.moveTo(Offset(400 + x, 300));
+          await tester.pump(const Duration(milliseconds: 16));
+          final now = blends(tester);
+          if (now > most) most = now;
+        }
+        from = scale;
+        return most;
+      }
+
+      return (
+        to,
+        () async {
+          await f1.up();
+          await f2.up();
+        },
+      );
+    }
+
+    const early = PinchMorphStyle(
+      photoSwapDuration: Duration(milliseconds: 300),
+      photoSwapStart: 0.1,
+      photoSwapStartIn: 0.3,
+    );
+
+    // From 5 columns to 16 a stop is ln(3.3) of spread: 0.8 is about a fifth
+    // of the way, where the cells have not begun to slide.
+    testWidgets('the photos wait for the slide without a start of their own', (tester) async {
+      final (to, lift) = await pinchFrom5(
+        tester,
+        const PinchMorphStyle(photoSwapDuration: Duration(milliseconds: 300)),
+      );
+      expect(await to(0.8, 40), 0);
+      await lift();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('photoSwapStart changes them early, and they finish under held fingers', (tester) async {
+      final (to, lift) = await pinchFrom5(tester, early);
+      expect(await to(0.8, 40), greaterThan(0));
+      expect(blends(tester), 0);
+      await lift();
+      await tester.pumpAndSettle();
+    });
+
+    testWidgets('fingers that turn back take the photos back before the start is reached again', (tester) async {
+      // Back from 0.7 to 0.75 is still well past the start, at about 0.89.
+      for (final (release, returns) in [(PinchRelease.nearest, false), (PinchRelease.heading, true)]) {
+        final (to, lift) = await pinchFrom5(
+          tester,
+          PinchMorphStyle(
+            photoSwapDuration: early.photoSwapDuration,
+            photoSwapStart: early.photoSwapStart,
+            release: release,
+          ),
+        );
+        expect(await to(0.7, 40), greaterThan(0), reason: '$release');
+        expect(blends(tester), 0, reason: '$release');
+        expect(await to(0.75, 40) > 0, returns, reason: '$release');
+        await lift();
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('a long swap speeds up once the fingers lift', (tester) async {
+      final (to, lift) = await pinchFrom5(
+        tester,
+        const PinchMorphStyle(
+          photoSwapDuration: Duration(seconds: 4),
+          photoSwapStart: 0.1,
+          release: PinchRelease.heading,
+        ),
+      );
+      expect(await to(0.8, 20), greaterThan(0));
+      await lift();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(blends(tester), greaterThan(0));
+      // No tile is left blended when the landed grid takes over.
+      for (var i = 0; i < 14; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(blends(tester), 0);
+      await tester.pumpAndSettle();
     });
   });
 }

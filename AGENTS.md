@@ -60,9 +60,10 @@ leftmost photo to column 11 on a 5→16 pinch (reachable answer: column 1).
   crisp.
 
 `PinchMorphStyle.photoSwapDuration` above zero (opt-in) runs `crossfade` on
-time instead: `PinchMorph.timedSwap`, driven by the widget, starts at the
-middle of the interval and always finishes, so fingers held still never hold
-two photos half blended. `_boundSwap` clamps it near both ends — endpoints stay
+time instead: `PinchMorph.timedSwap`, driven by the widget, starts with the
+slide of the cells, or at `photoSwapStart` / `photoSwapStartIn`, and always
+finishes, so fingers held still never hold two photos half blended. Once the
+fingers lift it runs at 300 ms a swap or faster: the commit must not cut it. `_boundSwap` clamps it near both ends — endpoints stay
 exact however fast the pinch crosses. Geometry is not affected.
 
 Emitted positions do not blend at all: both stops' slot spaces anchor the
@@ -114,6 +115,22 @@ The focal slot's tile **always emits**, even when its band position is
 fully offscreen: a centre-scaled interior focal legitimately slides past
 a bezel mid-gesture, and dropping the tile would break position reads
 (the emitted-rect cull and the slot window both exempt slot `(0,0)`).
+
+### Where a release lands
+
+`PinchRelease.nearest` (default) reads the level, `commitThreshold`, the flick
+and `releaseProjection`. `PinchRelease.heading` (opt-in) is the rule measured
+on iOS Photos with known finger paths: the next stop in the direction the
+fingers last moved, held still or not, however short the way.
+
+- The direction comes from the raw log tile width, not from the smoothed level:
+  it needs 0.035 to begin and 0.02 back from the furthest point to turn, so the
+  fingers settling or lifting do not count.
+- A stop passed by no more than 0.2 of the next interval keeps the release, and
+  so does one the fingers gave back less than 0.1 from.
+- The timed photo swap follows the same direction: photos already changed go
+  back as soon as the fingers turn, not when they cross the start again. What
+  the screen shows and where a release lands must not disagree.
 
 ### Catching the release glide
 
@@ -385,6 +402,8 @@ treat `rect` as "what was last on screen", not "the user's spread".
   `centerScale` drift (5 → 16 from column 3: 213.1 vs rest 277.0).
 - `test/timed_photo_swap_test.dart` — the opt-in timed swap: exact endpoints,
   unchanged geometry, no half-blended photos under held fingers.
+- `test/pinch_release_heading_test.dart` — `PinchRelease.heading` against the
+  gestures made on iOS Photos, one row per finger path.
 - `test/catch_settle_test.dart` — a caught glide: identical frame at the catch,
   exact landings after it, both release outcomes in the widget.
 - `test/cupertino_grid_overlay_stack_test.dart` — overlay mount/paint paths

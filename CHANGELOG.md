@@ -26,6 +26,15 @@
   shows the whole swap, and fingers held still no longer hold two photos half
   blended. Cell sizes and positions follow the pinch; a small overshoot past
   a density waits there until its photos have changed.
+- `PinchMorphStyle.release` (opt-in, default `PinchRelease.nearest`):
+  `PinchRelease.heading` lands a release on the next stop in the direction the
+  fingers last moved, however short the way, as iOS Photos does. Turning back
+  before lifting returns the grid and the photos to where they came from.
+- `PinchMorphStyle.photoSwapStart` and `photoSwapStartIn` (opt-in): how far
+  into an interval a timed photo swap begins, zooming out and zooming in. Left
+  out, it begins with the slide of the cells as before.
+- A timed photo swap longer than 300 ms speeds up once the fingers lift, so
+  that the landed grid never cuts it short.
 - Fix: a pinch that lands while the release glide is still running catches
   the grid in the pose it is in and carries on from there. Before, the grid
   jumped to the end of the glide first. Released without moving, it lands

@@ -547,6 +547,12 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   /// moving still lands there. Null for a pinch that began at rest.
   int? _caughtTarget;
 
+  /// Where the fingers are heading: 1 to the denser stop, -1 to the sparser
+  /// one, 0 before they have moved. [_headingPeak] is the furthest log tile
+  /// width they reached that way. See [PinchRelease.heading].
+  int _heading = 0;
+  double _headingPeak = 0;
+
   /// Smoothed morph-level velocity in stops/sec (+ = towards denser) —
   /// feeds the release commit, see [_flickVelocity].
   double _levelVelocity = 0;
