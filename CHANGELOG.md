@@ -2,19 +2,17 @@
 
 ## Unreleased
 
-- Fix: zooming in changes the photos of the whole screen together. Slots
-  outside the columns the pinch lands on used to keep their old photo to the
-  end and then changed in one frame. Between 5 and 3 columns that was a sliver
-  at the edges; from 16 columns to 5 it was two thirds of the screen.
-- `GpuToneSwapEffect`: photos flow into each other from 16 columns to 5 as
-  well. The movement fields of a zoom in are computed before the photos begin
-  to change, nearest to the fingers first, so small tiles have theirs in time.
 - `package:cupertino_grid/gpu_morph.dart`: `GpuToneSwapEffect`, a calmer
   effect for photos that swap places. The content of one photo glides toward
   what looks alike in the other while their colours meet. The movement is
   averaged over about the size of a face, so a face or a horizon travels in
   one piece and does not tear. Three texture reads per pixel, against about a
   dozen in `GpuTileMorphEffect`, which stays as it was.
+- `GpuToneSwapEffect`: photos flow into each other from 16 columns to 5 as
+  well. The movement fields of a zoom in are computed before the photos begin
+  to change, nearest to the fingers first, so small tiles have theirs in time.
+- Fix: a row that reaches the next screen only with the gap after it no longer
+  changes its photos.
 - `TonedTileMorphEffect` and `TileTone`: a custom effect can ask for the
   average colour and contrast of both photos of a swap. The grid measures all
   photos of a swap together, in one small offscreen pass.

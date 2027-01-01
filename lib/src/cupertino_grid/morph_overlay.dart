@@ -1061,7 +1061,8 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   /// the pinch, so its field is asked for before the photos begin to change.
   void _wantFlow(MorphTile tile, (int, ui.Image) departing, ui.Image image, TileMorphEffect effect) {
     final growing = _morph.level < _morph.startStop;
-    if (tile.opacity <= 0.01 && !growing) return;
+    // Zooming in, only the slots of the next screen change their photo.
+    if (growing ? !tile.onNextScreen : tile.opacity <= 0.01) return;
     final smallest = growing ? _minFlowExtentGrowing : _minFlowExtent;
     if (effect is TonedTileMorphEffect && tile.rect.width < smallest) return;
     final key = (departing.$1, tile.index);

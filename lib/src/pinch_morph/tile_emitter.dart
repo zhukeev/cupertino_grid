@@ -173,19 +173,19 @@ final class _TileEmitter {
     return (_underTiles, _stableTiles, _overTiles, _pills);
   }
 
-  /// A stop's "next screen" — the rows its own grid shows at scroll
-  /// [rest] — counted off the focal row: its rest screen top leaves
-  /// `focalRowTop / rowStride` rows above it and `(height − focalRowTop) /
-  /// rowStride` rows at/below it (the focal row itself included). That
-  /// is exactly `rowAtY(rest) .. rowAtY(rest + height)` with no phantom
-  /// margin. Zooming out, only slots inside the window update their photo
-  /// during the reflow; slots outside keep the photo they already had
-  /// instead of remapping to an item the destination screen doesn't have.
+  /// A stop's "next screen": the rows its own grid shows at scroll [rest],
+  /// counted off the focal row. A row belongs to it when any of its tiles
+  /// would be emitted on the landed frame, by the same half-pixel slack as in
+  /// [_emitSlot]; a row that only reaches the screen with the gap after it
+  /// does not. Only slots inside the window update their photo during the
+  /// reflow; slots outside keep the photo they already had instead of
+  /// remapping to an item the destination screen doesn't have (iOS's ghost
+  /// edges on a 16→5 pinch).
   (int, int) _nextScreen(MorphGridStop stop, int focalRow, double rest) {
     final focalRowTop = stop.rowTop(focalRow, origin) - rest;
     return (
-      focalRow - (focalRowTop / stop.rowStride).ceil(),
-      focalRow + ((viewport.height - focalRowTop) / stop.rowStride).floor(),
+      focalRow - ((focalRowTop - stop.spacing - 0.5) / stop.rowStride).ceil(),
+      focalRow + ((viewport.height - 0.5 - focalRowTop) / stop.rowStride).ceil() - 1,
     );
   }
 
@@ -255,18 +255,17 @@ final class _TileEmitter {
         denserRow >= _windowTopDenser &&
         denserRow <= _windowBottomDenser;
     _onNextScreen = zoomIn ? _sparserInRect : denserInRect;
-    final arrivingBoundary = progress > 1 - _boundaryBand;
+    final arrivingBoundary = zoomIn ? progress < _boundaryBand : progress > 1 - _boundaryBand;
     // The single predicate behind every "may the arriving layer paint
-    // here" question. Zooming in, everywhere: halfway from 16 to 5 columns
-    // the screen is nine cells wide, so holding the photos outside the five
-    // the pinch lands on would change a patch in the middle and leave the
-    // rest to pop at the end. Zooming out, inside the destination rectangle,
-    // in new territory (slots outside the departing stop's own rectangle),
+    // here" question: inside the destination rectangle (plus, zoom-out,
+    // new territory — slots outside the departing stop's own rectangle),
     // or inside the boundary band the arriving side owns. Every emit
     // condition and opacity below keys off it — if any drifted to a copy,
     // the departing layer could be dropped while nothing arrives to cover
     // it.
-    _arrivingVisible = zoomIn || _onNextScreen || !_sparserInRect || arrivingBoundary;
+    _arrivingVisible = zoomIn
+        ? _onNextScreen || arrivingBoundary
+        : _onNextScreen || !_sparserInRect || arrivingBoundary;
     // Does the arriving copy actually cover this slot this frame — the
     // arriving lattice has an item here, it differs from the departing
     // one, and its paint gate is open. The keep-departing guard keys on
@@ -277,9 +276,9 @@ final class _TileEmitter {
     // `denserItem == sparserItem` means the same item occupies this slot
     // offset in both lattices — it is real content at both ends of the
     // transition, so it stays solid regardless of where the rest-screen
-    // window currently sits. Zooming out, its destination slot has to be on
-    // the next screen (otherwise it is departing-only).
-    if (_hasDenser && _hasSparser && _denserItem == _sparserItem && (zoomIn || _onNextScreen)) {
+    // window currently sits — as long as its destination slot is on the
+    // next screen (otherwise it is departing-only).
+    if (_hasDenser && _hasSparser && _denserItem == _sparserItem && _onNextScreen) {
       _stableTiles.add(_tileOf(_denserItem, 1.0, _sparserTileSize, arriving: false));
     } else {
       // Whole rows only the larger-tile stop has slide out under the
@@ -300,28 +299,44 @@ final class _TileEmitter {
   @pragma('vm:prefer-inline')
   void _emitZoomIn() {
     // Departing `denser` stays solid — it is both the coverage and the
-    // ghost. Where the arriving stop has no item in this slot at all it is
-    // new content rather than a ghost, so it fades in with the window
-    // instead of snapping to full opacity the moment crossfade leaves 0, and
-    // it stays in the frame up to the commit.
+    // ghost: outside the larger stop's window the old photo simply remains
+    // until its slot slides off. Where the arriving stop has no item in
+    // this slot at all it is new content rather than a ghost, so it fades
+    // in with the window instead of snapping to full opacity the moment
+    // crossfade leaves 0. Off the next screen the departing photo also
+    // covers the pre-window region (`progress > 0`) where `crossfade` is
+    // still 0 — otherwise the pure-lattice frame would swap the cell to the
+    // arriving photo before the window; it may only be replaced at the
+    // commit itself.
     //
     // Its onNextScreen flag drives the lone warp: a departing photo inside
-    // the destination rectangle warps with it; outside it stays rigid
-    // coverage.
+    // the morph region warps with it; outside it stays rigid coverage.
     if (_hasDenser && (crossfade > 0 || (!_arrivingPaints && progress > 0))) {
       _underTiles.add(_tileOf(_denserItem, _hasSparser ? 1.0 : crossfade, _denserTileSize, arriving: false));
     }
-    // The arriving stop's rest tile always emits once the swap is over, which
-    // keeps stop-boundary frames exact, and a padding slot's fades in.
-    if (_hasSparser && (crossfade <= 0 || (!_hasDenser && crossfade < 1))) {
+    // The arriving stop's rest tile always emits (`crossfade <= 0` keeps
+    // stop-boundary frames exact) — but off-screen slots only inside the
+    // boundary band, so their cells hold the departing photo until the
+    // stop is actually reached. A padding slot's fade-in stays keyed at
+    // off-screen slots too, but paints at 0 outside its boundary band —
+    // popping the key in or out mid-window would break continuity. The
+    // rest-keyed carrier and the padding are both arriving content.
+    if (_hasSparser && ((crossfade <= 0 && _arrivingVisible) || (!_hasDenser && crossfade < 1))) {
       _underTiles.add(
-        _tileOf(_sparserItem, _rowSlidesOut || crossfade <= 0 ? 1.0 : 1 - crossfade, _sparserTileSize, arriving: true),
+        _tileOf(
+          _sparserItem,
+          _rowSlidesOut || crossfade <= 0 ? 1.0 : (_arrivingVisible ? 1 - crossfade : 0.0),
+          _sparserTileSize,
+          arriving: true,
+        ),
       );
     }
-    // The ghost over the departing photo. It is in the frame, unseen, from
-    // the start of the interval: the overlay prepares its pair by then.
-    if (_hasSparser && _hasDenser && crossfade > 0) {
-      _overTiles.add(_tileOf(_sparserItem, 1 - crossfade, _sparserTileSize, arriving: true));
+    // `denserItem == sparserItem` lands here only when the slot is off the
+    // next screen — the "arriving" side is the same departing photo, so no
+    // ghost layer may emit for it. The ghost itself stays keyed but paints
+    // at 0 off the next screen outside the boundary band.
+    if (_hasSparser && _hasDenser && crossfade > 0 && _denserItem != _sparserItem) {
+      _overTiles.add(_tileOf(_sparserItem, _arrivingVisible ? 1 - crossfade : 0.0, _sparserTileSize, arriving: true));
     }
   }
 

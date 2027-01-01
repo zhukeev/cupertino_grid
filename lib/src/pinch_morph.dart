@@ -121,9 +121,8 @@ final class PinchMorph extends ChangeNotifier {
   /// each tile while a zoom is in flight — the focal cell hot, each
   /// successive ring of slots a cooler colour, and slots whose destination
   /// lands off the next zoom's rest viewport veiled dark. The coloured
-  /// region is what the next stop will show; zooming out it is also the
-  /// window the photo swap reaches, zooming in the swap covers the screen.
-  /// The tint drops as soon as the level lands on a stop. A plain field — the flag is read
+  /// region is the window the photo swap actually reaches; the tint drops
+  /// as soon as the level lands on a stop. A plain field — the flag is read
   /// per emitted frame, so toggling never notifies (a listener marking the
   /// grid dirty mid-build would throw).
   bool debugPaint = false;

@@ -113,7 +113,7 @@ void main() {
     for (final c in [1, 3, 5]) MorphGridStop(c, 390, spacing: 2, aspect: c == 1 ? 4 / 3 : 1.0, showsLabels: c >= 7),
   ];
 
-  /// Sweeps the zoom-out interval between stops [a] and [b] and
+  /// Sweeps the zoomIn/zoomOut interval between stops [a] and [b] and
   /// asserts every tile emitted at an off-next-screen slot offset shows
   /// the departing stop's photo (never an arriving swap), while at
   /// least one on-next slot does swap items.
@@ -122,6 +122,7 @@ void main() {
     required int lower,
     required MorphGridStop dest,
     required MorphGridStop depart,
+    required bool zoomIn,
   }) {
     const scroll = 300.0;
     const focal = Offset(195, 400);
@@ -157,14 +158,14 @@ void main() {
     // slot: a wrapped slot's photo was visible, at its real slot.
     final destFocalRow = dest.rowOf(fi);
     final destFocalColumn = dest.columnOf(fi, count);
-    final windowTop = dest.rowAtY(m.restScrolls[lower + 1], origin);
-    final windowBottom = dest.rowAtY(m.restScrolls[lower + 1] + size.height, origin);
+    final windowTop = dest.rowAtY(m.restScrolls[zoomIn ? lower : lower + 1], origin);
+    final windowBottom = dest.rowAtY(m.restScrolls[zoomIn ? lower : lower + 1] + size.height, origin);
     final departFocalColumn = depart.columnOf(fi, count);
     final departFocalRow = depart.rowOf(fi);
     int departingItem(int columnOffset, int rowOffset) =>
         depart.itemAt((departFocalRow + rowOffset) * depart.columns + departFocalColumn + columnOffset, count);
-    final departTop = depart.rowAtY(m.restScrolls[lower], origin);
-    final departBottom = depart.rowAtY(m.restScrolls[lower] + size.height, origin);
+    final departTop = depart.rowAtY(m.restScrolls[zoomIn ? lower + 1 : lower], origin);
+    final departBottom = depart.rowAtY(m.restScrolls[zoomIn ? lower + 1 : lower] + size.height, origin);
     bool onDepartScreen(int columnOffset, int rowOffset) =>
         (departFocalColumn + columnOffset) >= 0 &&
         (departFocalColumn + columnOffset) < depart.columns &&
@@ -176,7 +177,7 @@ void main() {
           (destFocalColumn + columnOffset) < dest.columns &&
           (destFocalRow + rowOffset) >= windowTop &&
           (destFocalRow + rowOffset) <= windowBottom;
-      return !inRect && onDepartScreen(columnOffset, rowOffset);
+      return !inRect && (zoomIn || onDepartScreen(columnOffset, rowOffset));
     }
 
     // Sweep essentially the whole traverse: only the boundary bands
@@ -196,14 +197,21 @@ void main() {
       }
     }
 
+    var exercised = 0;
     for (final e in itemsPerOffNextSlot.entries) {
       final parts = e.key.split('|');
       final dc = int.parse(parts[0]);
       final dr = int.parse(parts[1]);
       final expected = departingItem(dc, dr);
+      exercised++;
       expect(e.value.length, 1, reason: 'off-next slot $e.key swapped photos to ${e.value} (departing item $expected)');
       expect(e.value.single, expected, reason: 'off-next slot $e.key does not show the departing photo');
     }
+    // Zoom-out mid-list: the destination screen covers every slot of the
+    // departing screen, so no slot is held — only zoom-in must exercise
+    // the hold (the zoom-out hold at the list edges is covered by
+    // pinch_morph_next_viewport_test).
+    if (zoomIn) expect(exercised, greaterThan(0), reason: 'no off-next slots emitted during the sweep');
     expect(
       itemsPerOnNextSlot.values.any((items) => items.length > 1),
       isTrue,
@@ -211,63 +219,79 @@ void main() {
     );
   }
 
-  // Halfway from 16 to 5 columns the screen is nine cells wide. Holding the
-  // photos outside the five columns the pinch lands on changed a patch of the
-  // screen and left the rest to pop at the end.
+  test('zoom-in 5->3: slots outside the 3-column screen keep the 5-column photo', () {
+    checkWindow(start: 2, lower: 1, dest: stops[1], depart: stops[2], zoomIn: true);
+  });
+
+  test('zoom-out 3->5: slots outside the 5-column screen keep the 3-column photo', () {
+    checkWindow(start: 1, lower: 1, dest: stops[2], depart: stops[1], zoomIn: false);
+  });
+
+  // Grown from the photo under the fingers, a zoom in changes the slots the
+  // landed screen shows and no others, whichever photo is pinched.
   for (final (columns, landing) in [(16, 5), (5, 3), (3, 1)]) {
-    for (final column in {0, columns ~/ 3, columns - 1}) {
-      test('zoom-in $columns->$landing from column $column: the whole screen changes with the swap', () {
+    for (final reversed in [false, true]) {
+      test('zoom-in $columns->$landing changes exactly the cells of the next screen, reversed $reversed', () {
         final ladder = [
-          for (final c in [1, 3, 5, 16]) MorphGridStop(c, size.width, spacing: 2, aspect: 1, mirrorRows: true),
+          for (final c in [1, 3, 5, 16]) MorphGridStop(c, size.width, spacing: 2, aspect: 1, mirrorRows: reversed),
         ];
         final start = ladder.indexWhere((stop) => stop.columns == columns);
         final from = ladder[start];
         const items = 6000;
-        final focal = from.itemAt(from.rowOf(3000) * columns + column, items);
-        final rect = from.tileRect(focal, origin, items);
-        final m = PinchMorph()
-          ..begin(
-            stops: ladder,
-            startStop: start,
-            focalIndex: focal,
-            focalFraction: const Offset(0.5, 0.5),
-            focalPoint: Offset(rect.center.dx, 400),
-            startScroll: rect.center.dy - 400,
-            minScroll: 0,
-            trailing: 0,
-            itemCount: items,
-            origin: origin,
-            headerOrigin: 0,
-            viewport: size,
-            reversed: true,
-            centerFocal: true,
-          );
-        addTearDown(m.dispose);
+        for (var column = 0; column < columns; column++) {
+          for (final y in [150.0, 301.0, 400.0, 517.0, 600.0, 700.0]) {
+            final focal = from.itemAt(from.rowOf(3000) * columns + column, items);
+            final rect = from.tileRect(focal, origin, items);
+            final m =
+                PinchMorph(
+                  style: const PinchMorphStyle(
+                    bandAnchor: PinchBandAnchor.focalColumn,
+                    photoSwapDuration: Duration(milliseconds: 250),
+                  ),
+                )..begin(
+                  stops: ladder,
+                  startStop: start,
+                  focalIndex: focal,
+                  focalFraction: const Offset(0.5, 0.5),
+                  focalPoint: Offset(rect.center.dx, y),
+                  startScroll: rect.center.dy - y,
+                  minScroll: 0,
+                  trailing: 0,
+                  itemCount: items,
+                  origin: origin,
+                  headerOrigin: 0,
+                  viewport: size,
+                  reversed: reversed,
+                  centerFocal: true,
+                );
+            Map<(int, int), int> shown() => {
+              for (final tile in m.frame((_) => false).tiles)
+                if (tile.opacity > 0.5) (tile.columnOffset, tile.rowOffset): tile.index,
+            };
 
-        /// The share of the slots on screen that show the photo of [stop].
-        double shareOf(MorphGridStop stop) {
-          final shown = <(int, int), int>{
-            for (final tile in m.frame((_) => false).tiles)
-              if (tile.opacity > 0.5) (tile.columnOffset, tile.rowOffset): tile.index,
-          };
-          final slot = stop.slotOf(focal, items);
-          final own = shown.entries.where(
-            (e) => e.value == stop.itemAt(slot + e.key.$2 * stop.columns + e.key.$1, items),
-          );
-          return own.length / shown.length;
-        }
-
-        m.set(level: start - 0.05);
-        expect(shareOf(m.stops[start]), 1, reason: 'before the swap');
-        for (final travel in [0.75, 0.9, 0.96, 0.98]) {
-          m.set(level: start - travel);
-          expect(shareOf(m.stops[start - 1]), 1, reason: 'after the swap, at $travel');
+            m
+              ..set(level: start - 1)
+              ..timedSwap = 0;
+            final landed = shown();
+            expect(landed.length, greaterThanOrEqualTo(landing));
+            for (final travel in [0.45, 0.6, 0.8, 0.95]) {
+              // The photos of the pinch's start, then the same pose after the swap.
+              m
+                ..set(level: start - travel)
+                ..timedSwap = 1;
+              final before = shown();
+              m.timedSwap = 0;
+              final after = shown();
+              final reason = 'column $column, y $y, travel $travel';
+              expect({for (final slot in landed.keys) slot: after[slot]}, landed, reason: 'next screen, $reason');
+              for (final MapEntry(key: slot, value: item) in after.entries) {
+                if (!landed.containsKey(slot)) expect(item, before[slot], reason: 'outside it at $slot, $reason');
+              }
+            }
+            m.dispose();
+          }
         }
       });
     }
   }
-
-  test('zoom-out 3->5: slots outside the 5-column screen keep the 3-column photo', () {
-    checkWindow(start: 1, lower: 1, dest: stops[2], depart: stops[1]);
-  });
 }

@@ -260,7 +260,7 @@ void main() {
         return targetSize <= 90 ? small : large;
       },
       changes: changes,
-      spread: 14, // The middle of the swap: a photo leaves one slot for another.
+      spread: 26,
     );
     await pumpInto(tester, fade); // The first pictures of the frame may fade.
     await pumpInto(tester, fade);
