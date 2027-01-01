@@ -11,6 +11,10 @@
 - `GpuToneSwapEffect`: photos flow into each other from 16 columns to 5 as
   well. The movement fields of a zoom in are computed before the photos begin
   to change, nearest to the fingers first, so small tiles have theirs in time.
+- Fix: zooming out of a list that is shorter than the screen at the next stop
+  left extra rows above and below it until the pinch ended, and then they
+  vanished in one frame. The same happened in the inset after the last row of
+  any list, and the other way round on a zoom in.
 - Fix: a row that reaches the next screen only with the gap after it no longer
   changes its photos.
 - `TonedTileMorphEffect` and `TileTone`: a custom effect can ask for the

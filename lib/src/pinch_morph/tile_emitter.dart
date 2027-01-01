@@ -31,7 +31,8 @@ final class _TileEmitter {
     required this.itemCount,
     required this.viewport,
     required this.clipTop,
-    required this.bandBottom,
+    required this.denserEndFocalTop,
+    required this.denserEndClipTop,
     required this.reversed,
     required this.progress,
     required this.crossfade,
@@ -73,10 +74,14 @@ final class _TileEmitter {
   final int itemCount;
   final Size viewport;
 
-  /// Header clearance the band starts under, and the band's bottom edge
-  /// (viewport height minus trailing inset).
+  /// Header clearance the band starts under.
   final double clipTop;
-  final double bandBottom;
+
+  /// The same two at the denser end of the interval with the fingers still
+  /// down: the focal slot's top there, and the clip. They say which rows past
+  /// the end of the list are off the screen by then.
+  final double denserEndFocalTop;
+  final double denserEndClipTop;
 
   /// Mirrored emission about the horizontal axis (reversed scroll axis).
   final bool reversed;
@@ -113,7 +118,6 @@ final class _TileEmitter {
   int _windowBottomSparser = 0;
   int _windowTopDenser = 0;
   int _windowBottomDenser = 0;
-  bool _bottomRowsSlide = false;
   int _denserLastRow = 0;
   int _sparserTileSize = 0;
   int _denserTileSize = 0;
@@ -145,13 +149,6 @@ final class _TileEmitter {
     final minRowOffset = math.min(((clipTop - cellHeight - focalTop) / strideY).floor() - 1, 0);
     final maxRowOffset = math.max(((viewport.height - focalTop) / strideY).floor() + 1, 0);
 
-    // Whole rows only the larger-tile stop has slide out under the header /
-    // past the bottom as the clamp above moves the lattice, so they stay
-    // solid — fading them would expose background. Below the content they
-    // only slide when the content is taller than the screen; partial
-    // first/last-row slots never slide (the rest grid leaves them empty
-    // too), so they fade.
-    _bottomRowsSlide = denser.rowCount(itemCount) * strideY >= bandBottom - clipTop - larger.spacing;
     _denserLastRow = denser.rowOf(itemCount - 1);
 
     final (windowTopSparser, windowBottomSparser) = _nextScreen(larger, focalRowLarger, restScrolls[lowerStop]);
@@ -187,6 +184,22 @@ final class _TileEmitter {
       focalRow - ((focalRowTop - stop.spacing - 0.5) / stop.rowStride).ceil(),
       focalRow + ((viewport.height - 0.5 - focalRowTop) / stop.rowStride).ceil() - 1,
     );
+  }
+
+  /// Whether the row at [rowOffset] is on screen at the denser end of the
+  /// interval.
+  ///
+  /// It decides what becomes of a whole row past the end of the denser stop's
+  /// list. A row that is off the screen by then slides out there as the
+  /// lattice moves, so it stays solid: fading it would show the background for
+  /// a moment. A row that would still be there is not on the next screen. It
+  /// goes with the photos that change; kept solid, it would stand below the
+  /// last row to the end of the pinch and vanish in one frame. That is so for
+  /// a list shorter than the screen, which no edge of the screen pulls on, and
+  /// in the inset after the last row of any list.
+  bool _onScreenAtDenserEnd(int rowOffset) {
+    final top = denserEndFocalTop + rowOffset * denser.rowStride;
+    return top + denser.tileHeight > denserEndClipTop + 0.5 && top < viewport.height - 0.5;
   }
 
   /// Resolves the facts of the slot at ([columnOffset], [rowOffset]) and
@@ -281,10 +294,7 @@ final class _TileEmitter {
     if (_hasDenser && _hasSparser && _denserItem == _sparserItem && _onNextScreen) {
       _stableTiles.add(_tileOf(_denserItem, 1.0, _sparserTileSize, arriving: false));
     } else {
-      // Whole rows only the larger-tile stop has slide out under the
-      // header / past the bottom as the clamp moves the lattice, so they
-      // stay solid — fading them would expose background.
-      _rowSlidesOut = !_hasDenser && (denserRow < 0 || (denserRow > _denserLastRow && _bottomRowsSlide));
+      _rowSlidesOut = !_hasDenser && (denserRow < 0 || denserRow > _denserLastRow) && !_onScreenAtDenserEnd(rowOffset);
       if (zoomIn) {
         _emitZoomIn();
       } else {
@@ -325,7 +335,10 @@ final class _TileEmitter {
       _underTiles.add(
         _tileOf(
           _sparserItem,
-          _rowSlidesOut || crossfade <= 0 ? 1.0 : (_arrivingVisible ? 1 - crossfade : 0.0),
+          // A slot past the end of the denser list showed nothing until now.
+          // It comes in with the photos that change, on the next screen or in
+          // a row that slides in from outside; elsewhere it stays empty.
+          _arrivingVisible || _rowSlidesOut ? 1 - crossfade : 0.0,
           _sparserTileSize,
           arriving: true,
         ),
