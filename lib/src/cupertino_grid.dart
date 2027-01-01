@@ -401,10 +401,11 @@ final class CupertinoGrid extends StatefulWidget {
   /// Landing layout semantics. False (default): every density stays
   /// index-absolute — positions never depend on which photo was pinched
   /// and a round-trip restores the exact arrangement. True (iOS Photos):
-  /// the pinch commits a column phase that keeps the pinched photo's
-  /// screen column through the re-chunk — a leading-edge photo lands at
-  /// the leading column, a trailing-edge at the trailing, interior
-  /// focals centre (clamped at the list edges). Layouts become
+  /// the pinched photo stays the centre of the zoom. The pinch commits a
+  /// column phase that puts it on the column where the point under the
+  /// fingers moves the least: a photo in the middle stays there, one at an
+  /// edge keeps its edge on a zoom in (clamped at the list edges). Layouts
+  /// become
   /// focal-dependent in both directions and the phase persists until the
   /// next pinch re-phases from its own focal.
   final bool centerFocalOnCommit;

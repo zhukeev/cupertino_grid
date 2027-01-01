@@ -44,6 +44,10 @@
   cells in one frame. What is on screen keeps the list it was drawn from, and
   only the density the grid lands on shows the new one. New engine calls:
   `PinchMorph.keepShownList()` and `PinchMorph.showCurrentList()`.
+- With `centerFocalOnCommit` the pinched photo lands on the column that moves
+  the point under the fingers the least, as in iOS Photos. Before, the centre of
+  the photo decided, wherever in it the fingers were, and a photo pinched near
+  its edge could land on the farther of two columns.
 - Fix: dropped frames on a release and on its landing. The grid under the
   overlay is laid out once, in the last tenth of the glide, and its tiles are
   built a few a frame. Before, it was laid out on the release and again on the

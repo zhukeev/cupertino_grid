@@ -27,23 +27,32 @@ update them together, or keep the rules and make every test keep passing.
 
 ## Landing rule (keep position)
 
-The pinched photo keeps its screen position: it lands on the destination column
-**nearest its start column's screen x**:
+The pinched photo is the centre of the zoom: it lands on the destination column
+that **moves the point under the fingers the least**. On the centre of each
+photo that is:
 
 ```text
  pinch [1] of [1..5]  ->  [1|2|3]   stays left
- pinch [2]            ->  [2|3|4]   stays left   (NOT centre)
+ pinch [2]            ->  [2|3|4]   stays left
  pinch [3]            ->  [2|3|4]   stays centre
  pinch [4]            ->  [2|3|4]   stays right
  pinch [5]            ->  [3|4|5]   stays right
 ```
 
+Where in the photo the fingers are can change that: [2] pinched near its outer
+edge, in the first quarter of the screen, lands in the centre, and [1] of three
+pinched near its inner edge lands on the second of five columns. iOS Photos does
+the same, filmed on 2027-01-01 with fingers sent from a UI test
+(`test/pinch_morph_landing_phase_test.dart` has the cases). It amounts to a zoom
+about a fixed line: the left edge, the middle or the right edge of the screen
+between 3 and 5 columns, whichever is nearest to the fingers. A rule by the
+centre of the photo, as it was before, misses those cases.
+
 Implemented in `pinch_morph.dart` as `_landingTarget` +
 `_phaseForTarget` (phase = leading slots so `itemAt` resolves the focal onto the
-target column). Edges fall out of the same rule — an edge column is already its
-own nearest column. If the cell list reshapes mid-gesture (stack unfold /
+target column). Edges fall out of the same rule. If the cell list reshapes mid-gesture (stack unfold /
 merge), `rephaseLanding` re-derives the target from the *visual intent*
-(edge/interior start column), not the stale index.
+(start column and the point in it), not the stale index.
 
 Under `mirrorRows` there is **no closed form** for the phase: a mirrored row
 flips inside its *occupied* slot range, which itself moves with the phase —
@@ -414,7 +423,8 @@ treat `rect` as "what was last on screen", not "the user's spread".
 - `test/pinch_morph_next_viewport_test.dart` — morph-window gating
   (item destination-row window; no horizontal gate).
 - `test/pinch_morph_landing_phase_test.dart` — mirrored partial-row landing
-  columns (the candidate-scan contract).
+  columns (the candidate-scan contract), and the landing columns filmed on iOS
+  Photos.
 - `test/pinch_morph_window_test.dart` — visible-window emission/culling, and
   that a zoom in changes exactly the cells of the next screen.
 - `test/pinch_morph_list_end_test.dart` — what a pinch shows past the ends of

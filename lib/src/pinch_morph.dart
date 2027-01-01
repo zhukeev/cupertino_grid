@@ -293,21 +293,25 @@ final class PinchMorph extends ChangeNotifier {
     // iOS Photos re-chunks the ribbon around the pinch in BOTH directions:
     // with [centerFocal] every landing stop stamps the column phase that
     // keeps the pinched photo's screen position — it lands on the column
-    // nearest to where it started, so the middle stays middle, an edge
-    // photo keeps its edge, and a column beside middle lands on the
-    // nearer side rather than jumping to the centre (clamped by the list
-    // edges). Index-absolute ([centerFocal] off) never depends on which
+    // that leaves the pinched point nearest to the fingers, see
+    // [_landingTarget] (clamped by the list edges). Index-absolute ([centerFocal] off) never depends on which
     // photo was pinched, so positions always restore on a round-trip.
     final start = stops[startStop].withPhase(phase);
+    _centerFocal = centerFocal;
+    _focalStartColumns = start.columns;
+    // columnOf reports the DISPLAYED column (under mirrorRows the row's
+    // flipped slot is where the photo shows), so the same rule reads the
+    // visual layout on either axis.
+    _focalStartColumn = centerFocal ? start.columnOf(focalIndex, itemCount) : 0;
+    _focalStartFraction = focalFraction.dx.clamp(0.0, 1.0);
     this.stops = [
       for (var k = 0; k < stops.length; k++)
         stops[k].withPhase(
-          k == startStop ? phase : (centerFocal ? _landingPhase(start, stops[k], focalIndex, itemCount) : 0),
+          k == startStop
+              ? phase
+              : (centerFocal ? _phaseForTarget(stops[k], _landingTarget(stops[k].columns), focalIndex, itemCount) : 0),
         ),
     ];
-    _centerFocal = centerFocal;
-    _focalStartColumns = start.columns;
-    _focalStartColumn = centerFocal ? start.columnOf(focalIndex, itemCount) : 0;
     this.startStop = startStop;
     settleStop = startStop;
     this.focalIndex = focalIndex;
@@ -480,32 +484,15 @@ final class PinchMorph extends ChangeNotifier {
     return tiles.firstWhere((tile) => tile.columnOffset == 0 && tile.rowOffset == 0).rect;
   }
 
-  /// The column phase a commit lands on: leading empty slots that put the
-  /// focal photo on the landing column nearest its start column — a middle
-  /// photo stays middle, a leading-edge photo keeps the leading column, a
-  /// trailing-edge photo the trailing — clamped toward the item's absolute
-  /// column only when it is too near the list's start or end to fill the
-  /// flanking columns.
-  static int _landingPhase(MorphGridStop start, MorphGridStop stop, int focalIndex, int itemCount) {
-    // columnOf reports the DISPLAYED column (under mirrorRows the row's
-    // flipped slot is where the photo shows), so the same edge/interior
-    // rule reads the visual layout on either axis.
-    return _phaseForTarget(
-      stop,
-      _landingTarget(start.columnOf(focalIndex, itemCount), start.columns, stop.columns),
-      focalIndex,
-      itemCount,
-    );
-  }
-
-  /// The displayed column a landing phase preserves: the landing column
-  /// whose centre is nearest to where the photo's column centre started —
-  /// the middle column stays middle, an edge column keeps its edge, and a
-  /// column beside middle lands on the nearer side instead of travelling
-  /// to the centre.
-  static int _landingTarget(int startColumn, int startColumns, int columns) {
-    final target = ((startColumn + 0.5) * columns / startColumns - 0.5).round();
-    return target.clamp(0, columns - 1);
+  /// The displayed column a landing phase puts the pinched photo on: the one
+  /// that moves the point under the fingers the least on the way there, as in
+  /// iOS Photos. So the middle column stays middle, and a photo at an edge
+  /// keeps its edge when the columns get fewer. A photo between them depends on
+  /// where in it the fingers are: the second of five columns lands in the
+  /// centre of three when pinched near its outer edge, else at the side.
+  int _landingTarget(int columns) {
+    final point = (_focalStartColumn + _focalStartFraction) * columns / _focalStartColumns;
+    return (point - _focalStartFraction).round().clamp(0, columns - 1);
   }
 
   /// Leading empty slots that put [focalIndex]'s slot on [target] —
@@ -551,29 +538,24 @@ final class PinchMorph extends ChangeNotifier {
   /// pinched item re-found at a new index after the cell list reshaped
   /// mid-settle (stack fold/unfold, a merge inserting cells before it).
   /// The visual position the pinch captured at [begin] — the landing
-  /// column nearest the photo's start column — stays; only the index
-  /// under it moved. No-op on the start stop: its phase is the real
+  /// column nearest the pinched point — stays; only the index under it
+  /// moved. No-op on the start stop: its phase is the real
   /// grid's, not a landing target.
   void rephaseLanding(int resolvedIndex) {
     if (!_centerFocal || settleStop == startStop || stops.isEmpty) return;
     final stop = stops[settleStop];
-    stops[settleStop] = stop.withPhase(
-      _phaseForTarget(
-        stop,
-        _landingTarget(_focalStartColumn, _focalStartColumns, stop.columns),
-        resolvedIndex,
-        itemCount,
-      ),
-    );
+    stops[settleStop] = stop.withPhase(_phaseForTarget(stop, _landingTarget(stop.columns), resolvedIndex, itemCount));
   }
 
-  /// The displayed column the pinched item held at pinch start and the
-  /// start stop's column count — the edge/interior intent [rephaseLanding]
-  /// preserves when the item's index moves under a mid-settle reshape.
+  /// The displayed column the pinched item held at pinch start, where in it
+  /// the fingers were (0 at its left edge, 1 at its right) and the start
+  /// stop's column count — what [rephaseLanding] preserves when the item's
+  /// index moves under a mid-settle reshape.
   /// [_centerFocal] remembers whether the landing phases were stamped at
   /// all (index-absolute morphs keep phase 0 — nothing to re-stamp).
   int _focalStartColumn = 0;
   int _focalStartColumns = 1;
+  double _focalStartFraction = 0.5;
   bool _centerFocal = false;
 
   /// The low-passed level the gesture path converges on — reset by [begin]
