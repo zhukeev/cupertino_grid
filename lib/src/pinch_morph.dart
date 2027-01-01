@@ -18,6 +18,27 @@ part 'pinch_morph/tile_emitter.dart';
 /// crossing to ~1e-5 of an interval, far under a pixel.
 const int _coverageBisectionSteps = 16;
 
+/// The item list one stop's lattice shows.
+///
+/// The list can change while a pinch is on screen: a library sync, or a host
+/// whose list depends on the density, such as piles of look-alikes that open
+/// at three columns. Every later item then has another index. A lattice that
+/// is already on screen keeps the list it was drawn from, otherwise all its
+/// photos would move to other cells in one frame; [now] says where its items
+/// are in the list the grid has today.
+final class _ShownList {
+  const _ShownList({required this.itemCount, required this.focalIndex, this.now});
+
+  final int itemCount;
+
+  /// The pinched item's index in this list.
+  final int focalIndex;
+
+  /// Index in the current list of this list's item, -1 once it is gone. Null
+  /// when this is the current list.
+  final int Function(int index)? now;
+}
+
 /// Live pinch state and the per-cell morph formula.
 ///
 /// [level] is a continuous position on the density ladder (0 = fewest
@@ -134,6 +155,36 @@ final class PinchMorph extends ChangeNotifier {
 
   /// Collected frame lines — see [debugTraceEnabled].
   static final List<String> debugTrace = [];
+
+  /// Lists that are on screen but no longer current, by column count.
+  final Map<int, _ShownList> _shownLists = {};
+
+  /// The list [stop]'s lattice is laid out from.
+  _ShownList _listOf(MorphGridStop stop) =>
+      _shownLists[stop.columns] ?? _ShownList(itemCount: itemCount, focalIndex: focalIndex);
+
+  /// The list is about to change under a pinch: every stop goes on showing the
+  /// one it shows, except [landing], the stop a release is gliding to. That
+  /// one takes the new list, because the grid lands on it.
+  ///
+  /// Call it before [itemCount] and [focalIndex] take their new values.
+  /// [itemCount] is the number of items until now, [now] maps an index of the
+  /// old list to the current one at any later time (-1 for an item that is
+  /// gone).
+  void keepShownList({required int itemCount, required int Function(int index) now, int? landing}) {
+    for (var k = 0; k < stops.length; k++) {
+      if (k == landing) continue;
+      _shownLists.putIfAbsent(
+        stops[k].columns,
+        () => _ShownList(itemCount: itemCount, focalIndex: focalIndex, now: now),
+      );
+    }
+    if (landing != null) showCurrentList(landing);
+  }
+
+  /// The stop at [stopIndex] shows the current list from now on, as the grid
+  /// does that lands there. True when it showed an older one.
+  bool showCurrentList(int stopIndex) => _shownLists.remove(stops[stopIndex].columns) != null;
 
   /// Reversed scroll axis (bottom-anchored grid, iOS-Photos order). All
   /// geometry below stays in scroll space; only screen↔scroll conversions
@@ -282,6 +333,7 @@ final class PinchMorph extends ChangeNotifier {
     _gestureLevel = level;
     _settleGlide.reset();
     _clearCatch();
+    _shownLists.clear();
     _lastFrame = null;
     _pinchStartFocalRect = this.stops[startStop].tileRect(focalIndex, origin, itemCount).translate(0, -startScroll);
     restScrolls = _restScrollsFor();
@@ -313,9 +365,10 @@ final class PinchMorph extends ChangeNotifier {
   /// lattice snaps to the out-of-range scroll, then back when the real
   /// grid parks inside extents (the release wobble).
   double restScrollFor(int stopIndex, {int? itemIndex, int? itemCount}) {
-    final index = itemIndex ?? focalIndex;
-    final count = itemCount ?? this.itemCount;
     final stop = stops[stopIndex];
+    final list = _listOf(stop);
+    final index = itemIndex ?? list.focalIndex;
+    final count = itemCount ?? list.itemCount;
     final maxScroll = math.max(minScroll, stop.rowTop(stop.rowCount(count), origin) + trailing - viewport.height);
     return (stop.tileTop(index, origin) + focalFraction.dy * stop.tileHeight - focalPoint.dy)
         .clamp(minScroll, maxScroll)
@@ -376,7 +429,9 @@ final class PinchMorph extends ChangeNotifier {
     settleStop = indexOfColumns(oldStops[settleStop].columns);
     level = (indexOfColumns(oldStops[lower].columns) + progress).clamp(0, this.stops.length - 1).toDouble();
     _gestureLevel = level;
-    _pinchStartFocalRect = this.stops[startStop].tileRect(focalIndex, origin, itemCount).translate(0, -startScroll);
+    final start = this.stops[startStop];
+    final shown = _listOf(start);
+    _pinchStartFocalRect = start.tileRect(shown.focalIndex, origin, shown.itemCount).translate(0, -startScroll);
     restScrolls = _restScrollsFor();
     _settleGlide.reset();
     _clearCatch();
@@ -784,16 +839,22 @@ final class PinchMorph extends ChangeNotifier {
     }
     final sparser = stops[lower];
     final denser = stops[lower + 1];
-    final sparserLeft = sparser.tileRect(focalIndex, origin, itemCount).left;
+    final sparserLeft = _focalRestLeft(sparser);
     final span = sparser.tileWidth - denser.tileWidth;
     // Degenerate ladders (a viewport too narrow to tell the stops apart)
     // have no line to ride.
     if (span.abs() < 1e-9) return sparserLeft;
-    final denserLeft = denser.tileRect(focalIndex, origin, itemCount).left;
+    final denserLeft = _focalRestLeft(denser);
     // Weighted form, not `a + (b − a)·t`: both ends stay bit-exact, so a
     // stop boundary emits the rest grid with no residue.
     final t = (cellWidth - denser.tileWidth) / span;
     return sparserLeft * t + denserLeft * (1 - t);
+  }
+
+  /// The pinched photo's left edge in [stop]'s own grid.
+  double _focalRestLeft(MorphGridStop stop) {
+    final list = _listOf(stop);
+    return stop.tileRect(list.focalIndex, origin, list.itemCount).left;
   }
 
   /// The band's emitted anchor: the live tracked point while the
@@ -846,10 +907,12 @@ final class PinchMorph extends ChangeNotifier {
 
     // The lattices anchor vertically on ONE scalar — the focal cell's
     // resolved top — and horizontally on each stop's centred column span.
-    final focalRowLarger = larger.rowOf(focalIndex);
-    final focalColumnLarger = larger.columnOf(focalIndex, itemCount);
-    final focalRowDenser = denser.rowOf(focalIndex);
-    final focalColumnDenser = denser.columnOf(focalIndex, itemCount);
+    final listLarger = _listOf(larger);
+    final listDenser = _listOf(denser);
+    final focalRowLarger = larger.rowOf(listLarger.focalIndex);
+    final focalColumnLarger = larger.columnOf(listLarger.focalIndex, listLarger.itemCount);
+    final focalRowDenser = denser.rowOf(listDenser.focalIndex);
+    final focalColumnDenser = denser.columnOf(listDenser.focalIndex, listDenser.itemCount);
     final clipTop = math.max(0.0, origin - headerScroll);
     final heldClipTop = math.max(0.0, origin - startScroll);
     // The leading-edge coverage floor eases from the parked clip to
@@ -920,7 +983,8 @@ final class PinchMorph extends ChangeNotifier {
       focalRowLarger: focalRowLarger,
       focalColumnDenser: focalColumnDenser,
       focalRowDenser: focalRowDenser,
-      itemCount: itemCount,
+      listLarger: listLarger,
+      listDenser: listDenser,
       viewport: viewport,
       clipTop: clipTop,
       denserEndFocalTop: progress == 0

@@ -259,6 +259,7 @@ Invalid values assert at construction.
 | `photoSwapDuration`         | `0 ms`    | Runs the photo swap on time; zero ties it to the pinch.   |
 | `photoSwapStart`            | `null`    | Where a timed swap begins zooming out; null = the slide.  |
 | `photoSwapStartIn`          | `null`    | The same zooming in, counted from the denser stop.        |
+| `coversEnds`                | `true`    | Hide the space past the list's ends during the pinch.     |
 | `coverageBlendSpan`         | `0.45`    | How gradually the edge-coverage push eases in.            |
 | `levelSmoothing`            | `0.03`    | Low-pass (seconds) on the pinch level — `0` = raw.        |
 | `rubberBand`                | `1.0`     | Overscale stretch response: 1 tracks the pinch exactly.   |
@@ -291,7 +292,8 @@ CupertinoGrid(
 
 The zoom of iOS Photos as measured frame by frame (iOS 26 and 27): a release
 goes on in the direction of the fingers, the photos begin to change early and
-on time, and the glide is softer.
+on time, the grid does not move under the fingers to hide the end of the list,
+and the glide is softer.
 
 ```dart
 const PinchMorphStyle(
@@ -299,6 +301,7 @@ const PinchMorphStyle(
   photoSwapDuration: Duration(milliseconds: 600),
   photoSwapStart: 0.1,
   photoSwapStartIn: 0.3,
+  coversEnds: false,
   settleSpring: SpringDescription(mass: 1, stiffness: 154, damping: 25),
 )
 ```

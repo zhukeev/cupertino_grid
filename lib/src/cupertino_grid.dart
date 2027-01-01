@@ -691,6 +691,15 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   /// Owned and mutable: a pure append extends it in place.
   Map<Object?, int> _indexByKey = {};
 
+  /// The anchor keys of the list before the current one, for photos that are
+  /// gone from it. See [_keepPinchedList].
+  Object? Function(int index)? _itemAnchorKeyBefore;
+
+  /// First index by anchor key, for the list [_anchorsOf] holds the keys of.
+  /// Only built when a pinch shows a photo that is no longer in the list.
+  Map<Object?, int> _indexByAnchor = const {};
+  List<Object?>? _anchorsOf;
+
   /// Anchor identity of the pinched item, captured at pinch start. The
   /// commit can reshape the item list (stack fold/unfold, merge) — the
   /// focal index is re-resolved through this key before the final jump.
@@ -747,6 +756,7 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   @override
   void didUpdateWidget(covariant CupertinoGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _itemAnchorKeyBefore = oldWidget.itemAnchorKey;
     if (oldWidget.scrollController != widget.scrollController) {
       oldWidget.scrollController?.removeListener(_updateScrollOffset);
       widget.scrollController?.addListener(_updateScrollOffset);

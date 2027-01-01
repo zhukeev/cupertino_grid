@@ -52,6 +52,26 @@ the displayed column is self-referential in it. `_phaseForTarget` scans the
 target. Do not resurrect a formula — the old one sent a 5-photo gallery's
 leftmost photo to column 11 on a 5→16 pinch (reachable answer: column 1).
 
+## A list that changes under a pinch
+
+The list may change at any moment of a pinch. A library sync does it, and a
+host whose piles of look-alikes open at three columns does it on every release
+between three columns and five, in the frame of the release. Every later item
+then has another index, so a lattice redrawn from the new list would move all
+its photos to other cells at once and jump by up to a cell.
+
+- A lattice that is on screen **keeps the list it was drawn from**
+  (`PinchMorph.keepShownList`). Its items are painted with the photos of the
+  current list, found by `itemKey`; a photo that is gone gives its cell to the
+  header of the pile it folded into (`itemAnchorKey`), or leaves it empty.
+- The stop a release is gliding to **shows the current list**
+  (`showCurrentList`), because the grid lands on that one. Its rest scroll is
+  derived again each time its list changes.
+- Anything that reads a row, a column or a row count of a stop takes the item
+  count and the focal index from `_listOf(stop)`, never `itemCount` and
+  `focalIndex` directly: the two stops of an interval can show different lists.
+- A pure append keeps every index, so it needs none of this.
+
 ## The two windows (both eased smoothstep; endpoints always exact)
 
 - `reflow` — vertical + row re-chunk + slot pairing. Adaptive mid-centred
@@ -197,6 +217,12 @@ iOS-confirmed motion, byte-identical goldens.
   the floors fall back to the band edges and the push still covers gaps the
   morph itself opens. `coverageLeading` keeps easing `coverageClipTop`
   between those cases.
+- `PinchMorphStyle.coversEnds: false` (opt-in) turns the push off, as in iOS
+  Photos: the pinched photo stays under the fingers, empty space may show past
+  the first or the last row, and the release glides it away. The push has to
+  make up for a different number of rows past the pinched photo within the
+  reflow window, and a quick pinch crosses that in two or three frames: the
+  grid jumped by about a row at the end of a library.
 - **Every `restScrolls` write goes through `PinchMorph.restScrollFor`** —
   the single derivation begin/commit/retarget share (the clamp is inside
   it). The focal-anchored formula lands out of range near an edge; a
@@ -373,6 +399,9 @@ treat `rect` as "what was last on screen", not "the user's spread".
   that a zoom in changes exactly the cells of the next screen.
 - `test/pinch_morph_list_end_test.dart` — what a pinch shows past the ends of
   the list.
+- `test/pinch_list_change_test.dart` — a list that changes under a pinch or on
+  its release moves nothing that is on screen; `coversEnds: false` at the end
+  of a list.
 - `test/quick_pinch_swap_test.dart` — the timed swap plays in full, and which
   tiles get a flow field.
 - `test/cupertino_grid_test.dart` — committed-grid keep-position landings,

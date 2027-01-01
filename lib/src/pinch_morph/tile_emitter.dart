@@ -28,7 +28,8 @@ final class _TileEmitter {
     required this.focalRowLarger,
     required this.focalColumnDenser,
     required this.focalRowDenser,
-    required this.itemCount,
+    required this.listLarger,
+    required this.listDenser,
     required this.viewport,
     required this.clipTop,
     required this.denserEndFocalTop,
@@ -71,7 +72,9 @@ final class _TileEmitter {
   final int focalColumnDenser;
   final int focalRowDenser;
 
-  final int itemCount;
+  /// The list each stop's lattice shows, see [_ShownList].
+  final _ShownList listLarger;
+  final _ShownList listDenser;
   final Size viewport;
 
   /// Header clearance the band starts under.
@@ -149,7 +152,7 @@ final class _TileEmitter {
     final minRowOffset = math.min(((clipTop - cellHeight - focalTop) / strideY).floor() - 1, 0);
     final maxRowOffset = math.max(((viewport.height - focalTop) / strideY).floor() + 1, 0);
 
-    _denserLastRow = denser.rowOf(itemCount - 1);
+    _denserLastRow = denser.rowOf(listDenser.itemCount - 1);
 
     final (windowTopSparser, windowBottomSparser) = _nextScreen(larger, focalRowLarger, restScrolls[lowerStop]);
     final (windowTopDenser, windowBottomDenser) = progress == 0
@@ -245,15 +248,15 @@ final class _TileEmitter {
     // holes report −1 so the partner lattice — not an extrapolated item —
     // fills them, exactly as the committed grid leaves them empty.
     final denserRow = focalRowDenser + rowOffset;
-    _denserItem = denser.itemAt(denserRow * denser.columns + focalColumnDenser + columnOffset, itemCount);
-    _hasDenser = _denserItem >= 0 && _denserItem < itemCount;
+    _denserItem = _itemIn(denser, listDenser, denserRow * denser.columns + focalColumnDenser + columnOffset);
+    _hasDenser = _denserItem >= 0;
     final horizontallyVisible = rect.center.dx >= 0 && rect.center.dx < viewport.width;
 
     // The larger-tile stop's photo in this slot: same slot offset from the
     // focal photo, in that stop's (helical) column count.
     final sparserRow = focalRowLarger + rowOffset;
-    _sparserItem = larger.itemAt(sparserRow * larger.columns + focalColumnLarger + columnOffset, itemCount);
-    _hasSparser = _sparserItem >= 0 && _sparserItem < itemCount;
+    _sparserItem = _itemIn(larger, listLarger, sparserRow * larger.columns + focalColumnLarger + columnOffset);
+    _hasSparser = _sparserItem >= 0;
 
     // Gate on the SLOT's destination coordinates (a strict rectangle), never
     // on item membership — AGENTS.md "Image gating (next screen)".
@@ -302,6 +305,16 @@ final class _TileEmitter {
       }
     }
     _emitPills(horizontallyVisible);
+  }
+
+  /// The item in [slot] of [stop]'s lattice, by its index in the current
+  /// list; -1 for none.
+  @pragma('vm:prefer-inline')
+  int _itemIn(MorphGridStop stop, _ShownList list, int slot) {
+    final item = stop.itemAt(slot, list.itemCount);
+    if (item < 0 || item >= list.itemCount) return -1;
+    final now = list.now;
+    return now == null ? item : now(item);
   }
 
   /// Zoom-in arm: departing `denser` coverage, the arriving `sparser` rest

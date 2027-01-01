@@ -49,7 +49,7 @@ enum PinchRelease {
 /// morph without the widget. Knobs are grouped:
 ///
 /// - Reflow/crossfade: [reflowWindow], [crossfadeEase], [photoSwapDuration],
-///   [photoSwapStart], [photoSwapStartIn], [coverageBlendSpan],
+///   [photoSwapStart], [photoSwapStartIn], [coversEnds], [coverageBlendSpan],
 ///   [rubberBand] — how the lattice slides and photos swap mid-gesture.
 /// - Band anchor: [bandAnchor] — which screen point the lattice scales about.
 /// - Release: [release], [settleSpring], [commitThreshold], [flickVelocity],
@@ -73,6 +73,7 @@ final class PinchMorphStyle {
     this.photoSwapStart,
     this.photoSwapStartIn,
     this.release = PinchRelease.nearest,
+    this.coversEnds = true,
     this.coverageBlendSpan = 0.45,
     this.levelSmoothing = 0.03,
     this.rubberBand = 1.0,
@@ -154,6 +155,17 @@ final class PinchMorphStyle {
 
   /// Which stop a release lands on. The default is [PinchRelease.nearest].
   final PinchRelease release;
+
+  /// Whether the grid moves under the fingers to keep the space past the
+  /// first and the last row off the screen. The default is true.
+  ///
+  /// Near an end of the list the two densities have a different number of
+  /// rows between the pinched photo and that end, so covering it means a
+  /// shift by a row or so halfway through the pinch. A quick pinch runs
+  /// through that in two or three frames, and the grid jolts. With false it
+  /// does what iOS Photos does: the pinched photo stays under the fingers,
+  /// some empty space may show past the end, and the release glides it away.
+  final bool coversEnds;
 
   /// Share of the interval past the coverage crossing over which the
   /// coverage push eases in (one-sided: 0 at the crossing, 1 this far into

@@ -35,6 +35,15 @@
   out, it begins with the slide of the cells as before.
 - A timed photo swap longer than 300 ms speeds up once the fingers lift, so
   that the landed grid never cuts it short.
+- `PinchMorphStyle.coversEnds` (opt-in, default `true`): with `false` the grid
+  no longer moves under the fingers to hide the space past the first or the
+  last row. A quick pinch near an end made it jump by about a row. The release
+  glides the empty space away, as in iOS Photos.
+- Fix: a list that changes during a pinch or on its release, such as piles of
+  look-alikes that open at some densities, no longer moves all photos to other
+  cells in one frame. What is on screen keeps the list it was drawn from, and
+  only the density the grid lands on shows the new one. New engine calls:
+  `PinchMorph.keepShownList()` and `PinchMorph.showCurrentList()`.
 - Fix: a pinch that lands while the release glide is still running catches
   the grid in the pose it is in and carries on from there. Before, the grid
   jumped to the end of the glide first. Released without moving, it lands

@@ -450,6 +450,7 @@ extension _GestureHandlers on _CupertinoGridState {
     _warmStops([settleStop]);
     _morph.settleStop = settleStop;
     _settleTarget = settleStop;
+    final listChanged = _morph.showCurrentList(settleStop);
     if (_photoSwap.isAnimating) _runPhotoSwap();
     // Commit the density up front: a parent's rebuild can reshape the cell
     // list (stack fold/unfold) — landing it during the settle lets the
@@ -474,6 +475,7 @@ extension _GestureHandlers on _CupertinoGridState {
     // re-resolve now so the phase below maps the resolved index, not the
     // stale one.
     final overscaleFocal = _syncFocalIndex();
+    if (listChanged) _morph.restScrolls[settleStop] = _morph.restScrollFor(settleStop);
     // The settle lands on this stop's centred phase — shift the leading
     // slots now so the grid reveals exactly what the overlay glides to.
     // A controlled parent may still own the old columns: the stamp is
