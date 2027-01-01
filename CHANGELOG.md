@@ -8,6 +8,11 @@
   averaged over about the size of a face, so a face or a horizon travels in
   one piece and does not tear. Three texture reads per pixel, against about a
   dozen in `GpuTileMorphEffect`, which stays as it was.
+- `GpuToneSwapEffect`: photos flow into each other from 16 columns to 5 as
+  well. The movement fields of a zoom in are computed before the photos begin
+  to change, nearest to the fingers first, so small tiles have theirs in time.
+- Fix: a row that reaches the next screen only with the gap after it no longer
+  changes its photos.
 - `TonedTileMorphEffect` and `TileTone`: a custom effect can ask for the
   average colour and contrast of both photos of a swap. The grid measures all
   photos of a swap together, in one small offscreen pass.

@@ -467,6 +467,9 @@ final class _FlowFieldCache {
 
   ui.Image? operator []((int, int) key) => _fields[key];
 
+  /// Whether another field may be computed now.
+  bool get hasRoom => _pending.length < _maxInFlight;
+
   /// How much of the field of [key] applies with its swap at [t]: all of it
   /// when the field was there from the start, eased in when it landed later.
   double share((int, int) key, double t) {
@@ -482,7 +485,7 @@ final class _FlowFieldCache {
   /// runs, which would throw and leave the pair on the blend fallback for
   /// the whole swap.
   void ensure((int, int) key, ui.Image from, ui.Image to, TileMorphEffect effect) {
-    if (_fields.containsKey(key) || _pending.length >= _maxInFlight || !_pending.add(key)) {
+    if (_fields.containsKey(key) || !hasRoom || !_pending.add(key)) {
       return;
     }
     final generation = _generation;
@@ -743,9 +746,21 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
   /// Flow fields of the current swap pairs.
   late final _flows = _FlowFieldCache(markNeedsLayout);
 
-  /// Below this width movement inside a photo cannot be seen, and a screen has
-  /// too many tiles to compute a field for each.
+  /// Below this width a tile gets no field. Zooming out, the tiles shrink:
+  /// movement inside them cannot be seen, and the swap starts on a screen of
+  /// pairs with no time to compute a field for each.
   static const _minFlowExtent = 56.0;
+
+  /// The same for a zoom in, where the tiles grow under the swap and its pairs
+  /// are known from the start of the pinch: fields computed from this width on
+  /// are there when the photos begin to change, about 38 wide from 16 columns
+  /// to 5 on a phone.
+  static const _minFlowExtentGrowing = 28.0;
+
+  /// Swap pairs of this layout that have no field yet, with how far their slot
+  /// is from the pinched one. Only a few are computed at a time, and the ones
+  /// near the fingers come first.
+  final _wantedFlows = <({int distance, (int, int) key, ui.Image from, ui.Image to})>[];
 
   /// Tones of the photos in the current swap pairs, for effects that use them.
   late final _tones = _ToneCache(markNeedsPaint);
@@ -852,6 +867,7 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
 
     final header = _indexChildren();
     _buildTileOps(frame.tiles, scrollBy);
+    _computeWantedFlows();
     _tones.flush();
     _settleMissStreaks();
     _layoutPills(frame, scrollBy);
@@ -1016,10 +1032,9 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
     final slot = (tile.columnOffset, tile.rowOffset);
     final departing = _scratchSeen[slot];
     final effect = _tileEffect;
-    if (effect != null &&
-        _morph.level != _morph.startStop &&
-        departing != null &&
-        departing.$1 != tile.index &&
+    final swaps = effect != null && _morph.level != _morph.startStop && departing != null && departing.$1 != tile.index;
+    if (swaps) _wantFlow(tile, departing, image, effect);
+    if (swaps &&
         // Below the opacity gate the arriving op is a keyed carrier — a ~0
         // morph would still draw the departing photo opaque through the
         // shader, resurrecting a tile the emitter meant invisible.
@@ -1031,9 +1046,6 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
           ..want(departing.$1, departing.$2)
           ..want(tile.index, image);
       }
-      if (effect is! TonedTileMorphEffect || tile.rect.width >= _minFlowExtent) {
-        _flows.ensure(swapKey, departing.$2, image, effect);
-      }
       _ops.add(_OverlayPaintOp.image(tile, image, debugColor, morphFrom: departing.$2, swapKey: swapKey));
       return;
     }
@@ -1042,6 +1054,35 @@ final class _RenderMorphOverlay extends RenderBox with ContainerRenderObjectMixi
     final under = fade != null && fade.fromChild ? _scratchTiles[tile.index] : null;
     if (under != null) _layoutTileChild(tile, under, scrollBy);
     _ops.add(_OverlayPaintOp.image(tile, image, debugColor, fade: fade, child: under));
+  }
+
+  /// Notes that the pair [departing] and [tile] needs a field. Zooming in, the
+  /// emitter keeps the arriving photo at its slot, unseen, from the start of
+  /// the pinch, so its field is asked for before the photos begin to change.
+  void _wantFlow(MorphTile tile, (int, ui.Image) departing, ui.Image image, TileMorphEffect effect) {
+    final growing = _morph.level < _morph.startStop;
+    // Zooming in, only the slots of the next screen change their photo.
+    if (growing ? !tile.onNextScreen : tile.opacity <= 0.01) return;
+    final smallest = growing ? _minFlowExtentGrowing : _minFlowExtent;
+    if (effect is TonedTileMorphEffect && tile.rect.width < smallest) return;
+    final key = (departing.$1, tile.index);
+    if (_flows[key] != null) return;
+    final (dx, dy) = (tile.columnOffset, tile.rowOffset);
+    _wantedFlows.add((distance: dx * dx + dy * dy, key: key, from: departing.$2, to: image));
+  }
+
+  /// Computes the fields the layout asked for, the nearest to the fingers
+  /// first. The rest is asked for again when these land.
+  void _computeWantedFlows() {
+    final effect = _tileEffect;
+    if (effect != null && _wantedFlows.isNotEmpty && _flows.hasRoom) {
+      _wantedFlows.sort((a, b) => a.distance.compareTo(b.distance));
+      for (final want in _wantedFlows) {
+        if (!_flows.hasRoom) break;
+        _flows.ensure(want.key, want.from, want.to, effect);
+      }
+    }
+    _wantedFlows.clear();
   }
 
   /// Adds the placeholder tint for a slot with no decoded image and no

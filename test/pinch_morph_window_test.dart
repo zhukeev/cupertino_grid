@@ -226,4 +226,72 @@ void main() {
   test('zoom-out 3->5: slots outside the 5-column screen keep the 3-column photo', () {
     checkWindow(start: 1, lower: 1, dest: stops[2], depart: stops[1], zoomIn: false);
   });
+
+  // Grown from the photo under the fingers, a zoom in changes the slots the
+  // landed screen shows and no others, whichever photo is pinched.
+  for (final (columns, landing) in [(16, 5), (5, 3), (3, 1)]) {
+    for (final reversed in [false, true]) {
+      test('zoom-in $columns->$landing changes exactly the cells of the next screen, reversed $reversed', () {
+        final ladder = [
+          for (final c in [1, 3, 5, 16]) MorphGridStop(c, size.width, spacing: 2, aspect: 1, mirrorRows: reversed),
+        ];
+        final start = ladder.indexWhere((stop) => stop.columns == columns);
+        final from = ladder[start];
+        const items = 6000;
+        for (var column = 0; column < columns; column++) {
+          for (final y in [150.0, 301.0, 400.0, 517.0, 600.0, 700.0]) {
+            final focal = from.itemAt(from.rowOf(3000) * columns + column, items);
+            final rect = from.tileRect(focal, origin, items);
+            final m =
+                PinchMorph(
+                  style: const PinchMorphStyle(
+                    bandAnchor: PinchBandAnchor.focalColumn,
+                    photoSwapDuration: Duration(milliseconds: 250),
+                  ),
+                )..begin(
+                  stops: ladder,
+                  startStop: start,
+                  focalIndex: focal,
+                  focalFraction: const Offset(0.5, 0.5),
+                  focalPoint: Offset(rect.center.dx, y),
+                  startScroll: rect.center.dy - y,
+                  minScroll: 0,
+                  trailing: 0,
+                  itemCount: items,
+                  origin: origin,
+                  headerOrigin: 0,
+                  viewport: size,
+                  reversed: reversed,
+                  centerFocal: true,
+                );
+            Map<(int, int), int> shown() => {
+              for (final tile in m.frame((_) => false).tiles)
+                if (tile.opacity > 0.5) (tile.columnOffset, tile.rowOffset): tile.index,
+            };
+
+            m
+              ..set(level: start - 1)
+              ..timedSwap = 0;
+            final landed = shown();
+            expect(landed.length, greaterThanOrEqualTo(landing));
+            for (final travel in [0.45, 0.6, 0.8, 0.95]) {
+              // The photos of the pinch's start, then the same pose after the swap.
+              m
+                ..set(level: start - travel)
+                ..timedSwap = 1;
+              final before = shown();
+              m.timedSwap = 0;
+              final after = shown();
+              final reason = 'column $column, y $y, travel $travel';
+              expect({for (final slot in landed.keys) slot: after[slot]}, landed, reason: 'next screen, $reason');
+              for (final MapEntry(key: slot, value: item) in after.entries) {
+                if (!landed.containsKey(slot)) expect(item, before[slot], reason: 'outside it at $slot, $reason');
+              }
+            }
+            m.dispose();
+          }
+        }
+      });
+    }
+  }
 }

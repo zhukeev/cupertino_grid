@@ -244,6 +244,19 @@ The rectangle gate is not a deduplication tool: it confines *deformation*
 to the destination footprint; duplicate copies at off-rectangle slots
 simply stay rigid there while the item morphs at its in-rectangle slot.
 
+The rectangle is right only when the grid lands where it grew to. Under
+`PinchBandAnchor.centerScale` a far zoom (16→5) grows the grid to another
+place than it lands, so the slots that change are not the ones that end up on
+screen (about 14 of 55 per pinch). `PinchBandAnchor.focalColumn` has no such
+gap. When a far zoom looks wrong, check the anchor first and keep the gate.
+
+Flow fields (`_wantFlow` in `morph_overlay.dart`): zooming in, a pair inside
+the rectangle gets its field from a tile width of 28 on, before its photos
+begin to change. The arriving tile is in the frame at opacity 0 from the start
+of the interval, so the pair is known by then. Fields are computed a few at a
+time, nearest to the fingers first. Zooming out the tiles shrink, so only tiles
+from 56 on get one.
+
 ## Phase ownership (controlled columns)
 
 `_phase` must always satisfy `phase < _effectiveColumns` — `MorphGridStop`
@@ -331,7 +344,10 @@ treat `rect` as "what was last on screen", not "the user's spread".
   (item destination-row window; no horizontal gate).
 - `test/pinch_morph_landing_phase_test.dart` — mirrored partial-row landing
   columns (the candidate-scan contract).
-- `test/pinch_morph_window_test.dart` — visible-window emission/culling.
+- `test/pinch_morph_window_test.dart` — visible-window emission/culling, and
+  that a zoom in changes exactly the cells of the next screen.
+- `test/quick_pinch_swap_test.dart` — the timed swap plays in full, and which
+  tiles get a flow field.
 - `test/cupertino_grid_test.dart` — committed-grid keep-position landings,
   position audits, mid-settle reshape rephasing, edge-pinch parked-margin
   coverage (`coverage floor never drags`), pending landing phase under

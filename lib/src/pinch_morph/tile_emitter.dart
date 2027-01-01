@@ -173,20 +173,19 @@ final class _TileEmitter {
     return (_underTiles, _stableTiles, _overTiles, _pills);
   }
 
-  /// A stop's "next screen" — the rows its own grid shows at scroll
-  /// [rest] — counted off the focal row: its rest screen top leaves
-  /// `focalRowTop / rowStride` rows above it and `(height − focalRowTop) /
-  /// rowStride` rows at/below it (the focal row itself included). That
-  /// is exactly `rowAtY(rest) .. rowAtY(rest + height)` with no phantom
-  /// margin: only slots inside the window update their photo during the
+  /// A stop's "next screen": the rows its own grid shows at scroll [rest],
+  /// counted off the focal row. A row belongs to it when any of its tiles
+  /// would be emitted on the landed frame, by the same half-pixel slack as in
+  /// [_emitSlot]; a row that only reaches the screen with the gap after it
+  /// does not. Only slots inside the window update their photo during the
   /// reflow; slots outside keep the photo they already had instead of
-  /// remapping to an item the destination screen doesn't have (iOS's
-  /// ghost edges on a 16→5 pinch).
+  /// remapping to an item the destination screen doesn't have (iOS's ghost
+  /// edges on a 16→5 pinch).
   (int, int) _nextScreen(MorphGridStop stop, int focalRow, double rest) {
     final focalRowTop = stop.rowTop(focalRow, origin) - rest;
     return (
-      focalRow - (focalRowTop / stop.rowStride).ceil(),
-      focalRow + ((viewport.height - focalRowTop) / stop.rowStride).floor(),
+      focalRow - ((focalRowTop - stop.spacing - 0.5) / stop.rowStride).ceil(),
+      focalRow + ((viewport.height - 0.5 - focalRowTop) / stop.rowStride).ceil() - 1,
     );
   }
 
