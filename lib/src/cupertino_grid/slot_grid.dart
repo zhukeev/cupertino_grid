@@ -149,6 +149,79 @@ final class _SlotGridModel extends ChangeNotifier {
   }
 }
 
+/// Spreads the tiles of a grid that is about to land over several frames.
+///
+/// A screen of tiles and the rows kept ready around it take several frames'
+/// time to build. The overlay still covers the grid at the end of a glide, so
+/// the tiles are built a few at a time under it, the ones on screen first.
+final class _TileTurns {
+  final _waiting = <_TileTurnState>{};
+
+  /// Whether tiles that are built or updated now wait for their turn. On only
+  /// while the landed grid is laid out: a tile that a scroll brings in later
+  /// has nothing over it.
+  bool queueing = false;
+
+  bool get isEmpty => _waiting.isEmpty;
+
+  /// Builds up to [count] waiting tiles, the nearest to [slot] first.
+  void open(int count, {required int slot}) {
+    final next = _waiting.toList();
+    if (next.length > count) next.sort((a, b) => (a.widget.slot - slot).abs().compareTo((b.widget.slot - slot).abs()));
+    for (final tile in next.take(count)) {
+      _waiting.remove(tile);
+      tile._open();
+    }
+  }
+}
+
+/// A tile that is built when its turn comes. Until then a tile that was there
+/// before stays as it was, and a new one is empty.
+final class _TileTurn extends StatefulWidget {
+  const _TileTurn({required this.turns, required this.slot, required this.builder});
+
+  final _TileTurns turns;
+  final int slot;
+  final WidgetBuilder builder;
+
+  @override
+  State<_TileTurn> createState() => _TileTurnState();
+}
+
+final class _TileTurnState extends State<_TileTurn> {
+  Widget _tile = const SizedBox.expand();
+
+  @override
+  void initState() {
+    super.initState();
+    _queue();
+  }
+
+  @override
+  void didUpdateWidget(_TileTurn oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _queue();
+  }
+
+  void _queue() {
+    if (widget.turns.queueing) widget.turns._waiting.add(this);
+  }
+
+  void _open() => setState(() {});
+
+  @override
+  void dispose() {
+    widget.turns._waiting.remove(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.turns._waiting.contains(this)) return _tile;
+    return _tile = widget.builder(context);
+  }
+}
+
 /// The committed grid: a plain [SliverGrid] over the slot space plus the
 /// ghosts and insert animations of [_SlotGridModel]. Rebuilds itself when
 /// the model changes outside the host's build (a phase stamp on release, a
@@ -181,23 +254,41 @@ final class _SlotGridState extends State<_SlotGrid> {
     super.dispose();
   }
 
+  /// The grid as last built and what it was built from. A pinch rebuilds the
+  /// host for its overlay, and the same grid again would cost every tile of it.
+  Widget? _built;
+  (CupertinoGrid, MorphGridStop)? _builtFrom;
+
   void _changed() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() => _builtFrom = null);
   }
 
   @override
   Widget build(BuildContext context) {
     final host = widget.host;
+    if (host._heldGrid != null) {
+      if (_built case final built?) return built;
+    }
     final model = _model;
     // Read live — a phase stamped outside the host's build (release)
     // rebuilds only this widget, and a stop captured at the host's last
     // build would map slots through the old phase.
     final stop = host._currentStop;
+    if (_builtFrom case (final grid, final shown)
+        when identical(grid, host.widget) &&
+            shown.columns == stop.columns &&
+            shown.phase == stop.phase &&
+            shown.tileWidth == stop.tileWidth &&
+            shown.tileHeight == stop.tileHeight) {
+      return _built!;
+    }
+    _builtFrom = (host.widget, stop);
     final itemCount = host.widget.itemCount;
     final liveCount = itemCount + host._phase;
     final spacing = host.widget.spacing;
     final tileSize = stop.tileWidth.ceil();
-    return SliverGrid(
+    return _built = SliverGrid(
       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: stop.columns,
         mainAxisSpacing: spacing,
@@ -206,6 +297,8 @@ final class _SlotGridState extends State<_SlotGrid> {
       ),
       delegate: SliverChildBuilderDelegate(
         (context, child) {
+          // A held grid is hidden, and the list may have moved on without it.
+          if (host._heldGrid != null) return const SizedBox.shrink();
           final (slot, ghost) = model.resolve(child, liveCount);
           if (ghost != null) {
             return KeyedSubtree(key: ObjectKey(ghost), child: ghost.builder(context, ghost.animation));
@@ -218,7 +311,14 @@ final class _SlotGridState extends State<_SlotGrid> {
           return _TileArrival(
             key: ValueKey<Object?>(key),
             animation: animation,
-            child: host.widget.itemBuilder(context, item, tileSize),
+            child: _TileTurn(
+              turns: host._tileTurns,
+              slot: slot,
+              // The list may have got shorter since.
+              builder: (context) => item < host.widget.itemCount
+                  ? host.widget.itemBuilder(context, item, tileSize)
+                  : const SizedBox.shrink(),
+            ),
           );
         },
         childCount: liveCount + model.ghostCount,

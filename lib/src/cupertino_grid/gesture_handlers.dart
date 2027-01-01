@@ -133,19 +133,86 @@ extension _GestureHandlers on _CupertinoGridState {
       _morph.timedSwap = _photoSwap.value;
       return;
     }
-    // The photos change with the slide of the cells, so they start where it
-    // starts, on the side the pinch came from. The dead zone keeps fingers
-    // resting there from flipping them. Once released, the target decides.
-    final lead = widget.style.reflowWindow * 0.4;
-    final start = _swapFromDenser ? 0.5 + lead : 0.5 - lead;
-    final toDenser = landing ? _settleTarget > lower : progress > (_swapToDenser ? start - 0.02 : start + 0.02);
+    final toDenser = landing ? _settleTarget > lower : _photosOfDenser(progress);
     if (toDenser == _swapToDenser) return;
     _swapToDenser = toDenser;
+    _runPhotoSwap();
+  }
+
+  /// Whether the fingers, [progress] into the interval, call for the denser
+  /// stop's photos.
+  bool _photosOfDenser(double progress) {
+    final style = widget.style;
+    // Without a start of their own the photos change with the slide of the
+    // cells, so they start where it starts, on the side the pinch came from.
+    final slideStart = 0.5 - style.reflowWindow * 0.4;
+    final start = _swapFromDenser ? 1 - (style.photoSwapStartIn ?? slideStart) : style.photoSwapStart ?? slideStart;
+    if (style.release == PinchRelease.nearest || _heading == 0) {
+      // The dead zone keeps fingers resting there from flipping them.
+      return progress > (_swapToDenser ? start - 0.02 : start + 0.02);
+    }
+    // The photos go where a release would: back at once when the fingers turn
+    // back, and on once they are past the start.
+    final away = (_heading > 0) != _swapFromDenser;
+    final changed = _swapToDenser != _swapFromDenser;
+    final pastStart = _swapFromDenser ? progress < start : progress > start;
+    return away && (changed || pastStart) ? !_swapFromDenser : _swapFromDenser;
+  }
+
+  /// The longest a whole swap may take once the fingers are up. The glide is
+  /// about over by then, and the landed grid shows only its own photos.
+  static const _releasedSwap = Duration(milliseconds: 300);
+
+  /// Plays the photo swap from where it is to the side it is heading to.
+  void _runPhotoSwap() {
+    var duration = widget.style.photoSwapDuration;
+    if (_stage == _PinchStage.settling && duration > _releasedSwap) duration = _releasedSwap;
     unawaited(
       _photoSwap
-          .animateTo(toDenser ? 1 : 0, duration: duration * (toDenser ? 1 - _photoSwap.value : _photoSwap.value))
+          .animateTo(
+            _swapToDenser ? 1 : 0,
+            duration: duration * (_swapToDenser ? 1 - _photoSwap.value : _photoSwap.value),
+          )
           .then((_) {}, onError: (_) {}),
     );
+  }
+
+  /// How far the spread has to change before it counts as a direction, and to
+  /// come back before the direction turns, in log tile width. Less is the
+  /// fingers settling on the glass or coming off it.
+  static const _headingStart = 0.035;
+  static const _headingTurn = 0.02;
+
+  /// Follows the direction of the fingers — see [PinchRelease.heading].
+  void _trackHeading(double rawLogTile) {
+    final shrunk = _headingPeak - rawLogTile;
+    if (_heading == 0) {
+      if (shrunk.abs() < _headingStart) return;
+      _heading = shrunk > 0 ? 1 : -1;
+    } else if (shrunk * _heading < 0) {
+      if (shrunk.abs() < _headingTurn) return;
+      _heading = -_heading;
+    }
+    _headingPeak = rawLogTile;
+  }
+
+  /// How far past a stop a release still lands on it, and how far short of it
+  /// once the fingers have turned back, as a share of the interval. Past it is
+  /// measured on iOS Photos (between 0.17 and 0.23 from 5 columns to 15);
+  /// short of it keeps a hand that gave a little at a stop from losing it.
+  static const _stopReachPast = 0.2;
+  static const _stopReachShort = 0.1;
+
+  /// The stop [PinchRelease.heading] lands on from [level].
+  int _headingTarget(double level) {
+    final nearest = level.round();
+    if (_heading == 0) return nearest;
+    final reached = nearest - _pinchFromLevel;
+    final past = (level - nearest) * reached;
+    if (past > 0 && (level - nearest).abs() <= _stopReachPast) return nearest;
+    // A pinch that caught the grid near a stop has not travelled to it.
+    if (past <= 0 && reached.abs() > 0.5 && (level - nearest).abs() <= _stopReachShort) return nearest;
+    return _heading > 0 ? level.ceil() : level.floor();
   }
 
   /// How far past a stop the fingers may be while the grid waits there for
@@ -170,6 +237,8 @@ extension _GestureHandlers on _CupertinoGridState {
     _lastUpdateLevel = _morph.level;
     _lastUpdateStamp = 0;
     _lastUpdateWall = 0;
+    _heading = 0;
+    _headingPeak = _pinchBaseLogTile;
     _stage = _PinchStage.tracking;
   }
 
@@ -206,8 +275,8 @@ extension _GestureHandlers on _CupertinoGridState {
   void _reframeMorph() {
     if (!_morphActive && !_settle.isAnimating) return;
     final stops = _buildLadder();
-    final current = _currentStop;
-    final (minScroll, trailing) = _scrollMetrics(widget.itemCount, current);
+    final shown = _heldGrid ?? (stop: _currentStop, itemCount: widget.itemCount);
+    final (minScroll, trailing) = _scrollMetrics(shown.itemCount, shown.stop);
     _morph.reframe(
       viewport: Size(_viewportWidth, _viewportHeight),
       stops: stops,
@@ -280,6 +349,7 @@ extension _GestureHandlers on _CupertinoGridState {
     final raw = _pinchBaseLogTile + math.log(math.max(details.scale, 1e-3));
     var (level, overscale) = _morph.levelForLogTile(raw);
     _rawOverscale = overscale;
+    _trackHeading(raw);
     // Interleaved per-finger move events jitter the raw span by sub-pixel
     // amounts — invisible on the cell-size curve, but inside the reflow
     // window it lands on a ~15× slope and the lattice visibly lurches a
@@ -365,6 +435,8 @@ extension _GestureHandlers on _CupertinoGridState {
     final int target;
     if (caught != null && travel.abs() < 0.02 && (caught == 0 || _rawOverscale <= 1)) {
       target = caught;
+    } else if (widget.style.release == PinchRelease.heading) {
+      target = _headingTarget(level);
     } else if (fraction < 1e-4) {
       target = lower;
     } else if (momentum > widget.style.flickVelocity) {
@@ -378,12 +450,15 @@ extension _GestureHandlers on _CupertinoGridState {
     _warmStops([settleStop]);
     _morph.settleStop = settleStop;
     _settleTarget = settleStop;
+    final listChanged = _morph.showCurrentList(settleStop);
+    if (_photoSwap.isAnimating) _runPhotoSwap();
     // Commit the density up front: a parent's rebuild can reshape the cell
     // list (stack fold/unfold) — landing it during the settle lets the
     // glide re-anchor onto the surviving cell before the reveal instead
     // of handing the fade a lattice computed on the stale index.
     final settleColumns = _morph.stops[settleStop].columns;
     if (settleColumns != _effectiveColumns) {
+      if (_morphActive && !_reduceMotion) _heldGrid ??= (stop: _currentStop, itemCount: widget.itemCount);
       if (widget.columns == null) {
         _rebuild(() => _internalColumns = settleColumns);
       }
@@ -401,6 +476,7 @@ extension _GestureHandlers on _CupertinoGridState {
     // re-resolve now so the phase below maps the resolved index, not the
     // stale one.
     final overscaleFocal = _syncFocalIndex();
+    if (listChanged) _morph.restScrolls[settleStop] = _morph.restScrollFor(settleStop);
     // The settle lands on this stop's centred phase — shift the leading
     // slots now so the grid reveals exactly what the overlay glides to.
     // A controlled parent may still own the old columns: the stamp is
@@ -515,6 +591,7 @@ extension _GestureHandlers on _CupertinoGridState {
       overscale: math.exp(_settleFromLogOverscale * (1 - progress)),
       pin: _settleFromPin * (1 - progress),
     );
+    if (_heldGrid != null && progress > _layoutProgress) _layOutLandedGrid();
   }
 
   /// Re-anchors the settle spring on the pose the UI-thread stall froze
@@ -560,6 +637,7 @@ extension _GestureHandlers on _CupertinoGridState {
     }
     _lastValidScrollOffset = scroll;
     final epoch = _morphEpoch;
+    if (_heldGrid != null) _rebuild(() => _heldGrid = null);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // A new pinch may have finalized this morph before the frame ran —
       // the epoch check keeps the stale jump + fade from clobbering it.
@@ -573,6 +651,7 @@ extension _GestureHandlers on _CupertinoGridState {
       // The grid now sits exactly under the overlay's last frame — it can
       // take taps and scrolls while the overlay fades off it.
       _rebuild(() => _stage = _PinchStage.revealing);
+      _openTilesOnScreen();
       unawaited(
         _overlayFade.forward(from: 0).then((_) {
           if (!mounted || epoch != _morphEpoch) return;
@@ -591,6 +670,66 @@ extension _GestureHandlers on _CupertinoGridState {
         }, onError: (_) {}),
       );
     });
+  }
+
+  /// How much of the glide is over when the landed grid is laid out under the
+  /// overlay. What is left is a few pixels, and time enough for the tiles.
+  static const _layoutProgress = 0.9;
+
+  /// The frames the tiles on screen are built in.
+  static const _openingFrames = 8;
+
+  /// Lays the grid out where the glide is about to land and builds its tiles a
+  /// few a frame, see [_TileTurns]. A glide that is caught meanwhile leaves the
+  /// grid as it is: the overlay covers it until the next landing.
+  void _layOutLandedGrid() {
+    _tileTurns.queueing = true;
+    _rebuild(() => _heldGrid = null);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_stage == _PinchStage.settling && _heldGrid == null) _jumpToClamped(_commitScroll(_settleTarget));
+      // The next frame lays the grid out there.
+      WidgetsBinding.instance
+        ..addPostFrameCallback((_) {
+          if (_heldGrid != null) return;
+          _tileTurns.queueing = false;
+          _scheduleTiles();
+        })
+        ..scheduleFrame();
+    });
+  }
+
+  void _scheduleTiles() {
+    if (_tilesScheduled || _tileTurns.isEmpty) return;
+    _tilesScheduled = true;
+    SchedulerBinding.instance.scheduleFrameCallback(_openTiles);
+  }
+
+  void _openTiles(Duration _) {
+    _tilesScheduled = false;
+    if (!mounted || _heldGrid != null || _tileTurns.isEmpty) return;
+    final (slot, count) = _slotsOnScreen;
+    _tileTurns.open(math.max(8, (count / _openingFrames).ceil()), slot: slot);
+    _scheduleTiles();
+  }
+
+  /// The grid has landed and takes touches, so nothing on screen may wait.
+  void _openTilesOnScreen() {
+    _tileTurns.queueing = false;
+    final (slot, count) = _slotsOnScreen;
+    _tileTurns.open(count, slot: slot);
+    // The rows around the screen may have been left waiting by a glide that was
+    // caught.
+    _scheduleTiles();
+  }
+
+  /// The slot in the middle of the screen and the number of slots on it.
+  (int, int) get _slotsOnScreen {
+    final stop = _currentStop;
+    final scroll = _currentScrollOffset;
+    final first = stop.rowAtY(scroll, _gridOrigin);
+    final rows = stop.rowAtY(scroll + _viewportHeight, _gridOrigin) - first + 1;
+    return ((first * 2 + rows) * stop.columns ~/ 2, rows * stop.columns);
   }
 
   /// Interrupt path for [_onScaleStart]: a new pinch landed while the

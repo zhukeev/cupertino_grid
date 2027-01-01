@@ -401,10 +401,11 @@ final class CupertinoGrid extends StatefulWidget {
   /// Landing layout semantics. False (default): every density stays
   /// index-absolute — positions never depend on which photo was pinched
   /// and a round-trip restores the exact arrangement. True (iOS Photos):
-  /// the pinch commits a column phase that keeps the pinched photo's
-  /// screen column through the re-chunk — a leading-edge photo lands at
-  /// the leading column, a trailing-edge at the trailing, interior
-  /// focals centre (clamped at the list edges). Layouts become
+  /// the pinched photo stays the centre of the zoom. The pinch commits a
+  /// column phase that puts it on the column where the point under the
+  /// fingers moves the least: a photo in the middle stays there, one at an
+  /// edge keeps its edge on a zoom in (clamped at the list edges). Layouts
+  /// become
   /// focal-dependent in both directions and the phase persists until the
   /// next pinch re-phases from its own focal.
   final bool centerFocalOnCommit;
@@ -547,6 +548,12 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   /// moving still lands there. Null for a pinch that began at rest.
   int? _caughtTarget;
 
+  /// Where the fingers are heading: 1 to the denser stop, -1 to the sparser
+  /// one, 0 before they have moved. [_headingPeak] is the furthest log tile
+  /// width they reached that way. See [PinchRelease.heading].
+  int _heading = 0;
+  double _headingPeak = 0;
+
   /// Smoothed morph-level velocity in stops/sec (+ = towards denser) —
   /// feeds the release commit, see [_flickVelocity].
   double _levelVelocity = 0;
@@ -675,6 +682,19 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   /// from [CupertinoGrid.itemCount] and [_phase]. See [_SlotGridModel].
   late final _SlotGridModel _gridModel = _SlotGridModel(this);
 
+  /// The density and the item count the resting grid goes on showing while a
+  /// release glides, null when it shows the committed ones.
+  ///
+  /// The release commits its density at once, but the grid under the overlay
+  /// cannot be seen until the glide has landed. Laid out at once it built a
+  /// screen of tiles in the first frame of the glide, at a scroll offset it was
+  /// about to leave, and another screen where it landed.
+  ({MorphGridStop stop, int itemCount})? _heldGrid;
+
+  /// Tiles of the landed grid that wait to be built. See [_TileTurns].
+  final _tileTurns = _TileTurns();
+  bool _tilesScheduled = false;
+
   /// Item keys the grid last displayed — the diff baseline.
   List<Object?> _syncedKeys = const [];
   int _syncedCount = -1;
@@ -684,6 +704,15 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   /// each sync so keyed children relocate instead of churning.
   /// Owned and mutable: a pure append extends it in place.
   Map<Object?, int> _indexByKey = {};
+
+  /// The anchor keys of the list before the current one, for photos that are
+  /// gone from it. See [_keepPinchedList].
+  Object? Function(int index)? _itemAnchorKeyBefore;
+
+  /// First index by anchor key, for the list [_anchorsOf] holds the keys of.
+  /// Only built when a pinch shows a photo that is no longer in the list.
+  Map<Object?, int> _indexByAnchor = const {};
+  List<Object?>? _anchorsOf;
 
   /// Anchor identity of the pinched item, captured at pinch start. The
   /// commit can reshape the item list (stack fold/unfold, merge) — the
@@ -741,6 +770,7 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   @override
   void didUpdateWidget(covariant CupertinoGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _itemAnchorKeyBefore = oldWidget.itemAnchorKey;
     if (oldWidget.scrollController != widget.scrollController) {
       oldWidget.scrollController?.removeListener(_updateScrollOffset);
       widget.scrollController?.addListener(_updateScrollOffset);
@@ -926,7 +956,10 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
         final resized = width != _viewportWidth || height != _viewportHeight;
         _viewportWidth = width;
         _viewportHeight = height;
-        if (resized) _reframeMorph();
+        if (resized) {
+          _reframeMorph();
+          _heldGrid = null;
+        }
         final stop = _currentStop;
         final morphActive = _morphActive;
         // Under a morphing or settling overlay the grid is not what the
@@ -1030,7 +1063,9 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
         physics: gridLocked
             ? const NeverScrollableScrollPhysics()
             : (widget.physics ?? const AlwaysScrollableScrollPhysics()),
-        scrollCacheExtent: widget.scrollCacheExtentFor?.call(stop.columns) ?? const ScrollCacheExtent.viewport(1.0),
+        scrollCacheExtent:
+            widget.scrollCacheExtentFor?.call((_heldGrid?.stop ?? stop).columns) ??
+            const ScrollCacheExtent.viewport(1.0),
         slivers: [
           ...?widget.leadingSlivers?.call(context),
           if (widget.headerBuilder != null)

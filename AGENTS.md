@@ -27,23 +27,32 @@ update them together, or keep the rules and make every test keep passing.
 
 ## Landing rule (keep position)
 
-The pinched photo keeps its screen position: it lands on the destination column
-**nearest its start column's screen x**:
+The pinched photo is the centre of the zoom: it lands on the destination column
+that **moves the point under the fingers the least**. On the centre of each
+photo that is:
 
 ```text
  pinch [1] of [1..5]  ->  [1|2|3]   stays left
- pinch [2]            ->  [2|3|4]   stays left   (NOT centre)
+ pinch [2]            ->  [2|3|4]   stays left
  pinch [3]            ->  [2|3|4]   stays centre
  pinch [4]            ->  [2|3|4]   stays right
  pinch [5]            ->  [3|4|5]   stays right
 ```
 
+Where in the photo the fingers are can change that: [2] pinched near its outer
+edge, in the first quarter of the screen, lands in the centre, and [1] of three
+pinched near its inner edge lands on the second of five columns. iOS Photos does
+the same, filmed on 2027-01-01 with fingers sent from a UI test
+(`test/pinch_morph_landing_phase_test.dart` has the cases). It amounts to a zoom
+about a fixed line: the left edge, the middle or the right edge of the screen
+between 3 and 5 columns, whichever is nearest to the fingers. A rule by the
+centre of the photo, as it was before, misses those cases.
+
 Implemented in `pinch_morph.dart` as `_landingTarget` +
 `_phaseForTarget` (phase = leading slots so `itemAt` resolves the focal onto the
-target column). Edges fall out of the same rule — an edge column is already its
-own nearest column. If the cell list reshapes mid-gesture (stack unfold /
+target column). Edges fall out of the same rule. If the cell list reshapes mid-gesture (stack unfold /
 merge), `rephaseLanding` re-derives the target from the *visual intent*
-(edge/interior start column), not the stale index.
+(start column and the point in it), not the stale index.
 
 Under `mirrorRows` there is **no closed form** for the phase: a mirrored row
 flips inside its *occupied* slot range, which itself moves with the phase —
@@ -51,6 +60,46 @@ the displayed column is self-referential in it. `_phaseForTarget` scans the
 `0..columns-1` candidates and keeps the phase landing the focal nearest the
 target. Do not resurrect a formula — the old one sent a 5-photo gallery's
 leftmost photo to column 11 on a 5→16 pinch (reachable answer: column 1).
+
+## A list that changes under a pinch
+
+The list may change at any moment of a pinch. A library sync does it, and a
+host whose piles of look-alikes open at three columns does it on every release
+between three columns and five, in the frame of the release. Every later item
+then has another index, so a lattice redrawn from the new list would move all
+its photos to other cells at once and jump by up to a cell.
+
+- A lattice that is on screen **keeps the list it was drawn from**
+  (`PinchMorph.keepShownList`). Its items are painted with the photos of the
+  current list, found by `itemKey`; a photo that is gone gives its cell to the
+  header of the pile it folded into (`itemAnchorKey`), or leaves it empty.
+- The stop a release is gliding to **shows the current list**
+  (`showCurrentList`), because the grid lands on that one. Its rest scroll is
+  derived again each time its list changes.
+- Anything that reads a row, a column or a row count of a stop takes the item
+  count and the focal index from `_listOf(stop)`, never `itemCount` and
+  `focalIndex` directly: the two stops of an interval can show different lists.
+- A pure append keeps every index, so it needs none of this.
+
+## The grid under the overlay while a release glides
+
+A release commits its density at once, but nobody sees the grid before the
+glide has landed. Laid out at once it built a screen of tiles in the first
+frame of the glide and another one where it landed, 30 to 57 ms each on an
+iPhone with a 120 Hz screen.
+
+- **The grid is held** (`_heldGrid`): from the release on it goes on showing
+  the density and the item count it had. Anything that reads the resting grid
+  during a glide, such as its scroll range, asks the held stop.
+- **It is laid out in the tail of the glide**, past `_layoutProgress` (0.9),
+  at the scroll offset the glide lands on. So the scroll offset jumps before
+  the landing; do not take that jump for the landing.
+- **Its tiles are built a few a frame** (`_TileTurns`), those nearest to the
+  middle of the screen first. Tiles wait only when they are laid out there: one
+  that a scroll brings in is built at once.
+- **Every tile on screen is open at the landing.** The grid takes touches from
+  that frame on, and a tap must not meet an empty tile.
+- The grid is not rebuilt when only the overlay changed (`_builtFrom`).
 
 ## The two windows (both eased smoothstep; endpoints always exact)
 
@@ -60,9 +109,10 @@ leftmost photo to column 11 on a 5→16 pinch (reachable answer: column 1).
   crisp.
 
 `PinchMorphStyle.photoSwapDuration` above zero (opt-in) runs `crossfade` on
-time instead: `PinchMorph.timedSwap`, driven by the widget, starts at the
-middle of the interval and always finishes, so fingers held still never hold
-two photos half blended. `_boundSwap` clamps it near both ends — endpoints stay
+time instead: `PinchMorph.timedSwap`, driven by the widget, starts with the
+slide of the cells, or at `photoSwapStart` / `photoSwapStartIn`, and always
+finishes, so fingers held still never hold two photos half blended. Once the
+fingers lift it runs at 300 ms a swap or faster: the commit must not cut it. `_boundSwap` clamps it near both ends — endpoints stay
 exact however fast the pinch crosses. Geometry is not affected.
 
 Emitted positions do not blend at all: both stops' slot spaces anchor the
@@ -114,6 +164,22 @@ The focal slot's tile **always emits**, even when its band position is
 fully offscreen: a centre-scaled interior focal legitimately slides past
 a bezel mid-gesture, and dropping the tile would break position reads
 (the emitted-rect cull and the slot window both exempt slot `(0,0)`).
+
+### Where a release lands
+
+`PinchRelease.nearest` (default) reads the level, `commitThreshold`, the flick
+and `releaseProjection`. `PinchRelease.heading` (opt-in) is the rule measured
+on iOS Photos with known finger paths: the next stop in the direction the
+fingers last moved, held still or not, however short the way.
+
+- The direction comes from the raw log tile width, not from the smoothed level:
+  it needs 0.035 to begin and 0.02 back from the furthest point to turn, so the
+  fingers settling or lifting do not count.
+- A stop passed by no more than 0.2 of the next interval keeps the release, and
+  so does one the fingers gave back less than 0.1 from.
+- The timed photo swap follows the same direction: photos already changed go
+  back as soon as the fingers turn, not when they cross the start again. What
+  the screen shows and where a release lands must not disagree.
 
 ### Catching the release glide
 
@@ -180,6 +246,12 @@ iOS-confirmed motion, byte-identical goldens.
   the floors fall back to the band edges and the push still covers gaps the
   morph itself opens. `coverageLeading` keeps easing `coverageClipTop`
   between those cases.
+- `PinchMorphStyle.coversEnds: false` (opt-in) turns the push off, as in iOS
+  Photos: the pinched photo stays under the fingers, empty space may show past
+  the first or the last row, and the release glides it away. The push has to
+  make up for a different number of rows past the pinched photo within the
+  reflow window, and a quick pinch crosses that in two or three frames: the
+  grid jumped by about a row at the end of a library.
 - **Every `restScrolls` write goes through `PinchMorph.restScrollFor`** —
   the single derivation begin/commit/retarget share (the clamp is inside
   it). The focal-anchored formula lands out of range near an edge; a
@@ -351,11 +423,17 @@ treat `rect` as "what was last on screen", not "the user's spread".
 - `test/pinch_morph_next_viewport_test.dart` — morph-window gating
   (item destination-row window; no horizontal gate).
 - `test/pinch_morph_landing_phase_test.dart` — mirrored partial-row landing
-  columns (the candidate-scan contract).
+  columns (the candidate-scan contract), and the landing columns filmed on iOS
+  Photos.
 - `test/pinch_morph_window_test.dart` — visible-window emission/culling, and
   that a zoom in changes exactly the cells of the next screen.
 - `test/pinch_morph_list_end_test.dart` — what a pinch shows past the ends of
   the list.
+- `test/pinch_list_change_test.dart` — a list that changes under a pinch or on
+  its release moves nothing that is on screen; `coversEnds: false` at the end
+  of a list.
+- `test/landing_tiles_test.dart` — the glide builds no tile, the landing builds
+  them a few a frame, and no tile on screen is empty when it takes touches.
 - `test/quick_pinch_swap_test.dart` — the timed swap plays in full, and which
   tiles get a flow field.
 - `test/cupertino_grid_test.dart` — committed-grid keep-position landings,
@@ -385,6 +463,8 @@ treat `rect` as "what was last on screen", not "the user's spread".
   `centerScale` drift (5 → 16 from column 3: 213.1 vs rest 277.0).
 - `test/timed_photo_swap_test.dart` — the opt-in timed swap: exact endpoints,
   unchanged geometry, no half-blended photos under held fingers.
+- `test/pinch_release_heading_test.dart` — `PinchRelease.heading` against the
+  gestures made on iOS Photos, one row per finger path.
 - `test/catch_settle_test.dart` — a caught glide: identical frame at the catch,
   exact landings after it, both release outcomes in the widget.
 - `test/cupertino_grid_overlay_stack_test.dart` — overlay mount/paint paths

@@ -26,6 +26,33 @@
   shows the whole swap, and fingers held still no longer hold two photos half
   blended. Cell sizes and positions follow the pinch; a small overshoot past
   a density waits there until its photos have changed.
+- `PinchMorphStyle.release` (opt-in, default `PinchRelease.nearest`):
+  `PinchRelease.heading` lands a release on the next stop in the direction the
+  fingers last moved, however short the way, as iOS Photos does. Turning back
+  before lifting returns the grid and the photos to where they came from.
+- `PinchMorphStyle.photoSwapStart` and `photoSwapStartIn` (opt-in): how far
+  into an interval a timed photo swap begins, zooming out and zooming in. Left
+  out, it begins with the slide of the cells as before.
+- A timed photo swap longer than 300 ms speeds up once the fingers lift, so
+  that the landed grid never cuts it short.
+- `PinchMorphStyle.coversEnds` (opt-in, default `true`): with `false` the grid
+  no longer moves under the fingers to hide the space past the first or the
+  last row. A quick pinch near an end made it jump by about a row. The release
+  glides the empty space away, as in iOS Photos.
+- Fix: a list that changes during a pinch or on its release, such as piles of
+  look-alikes that open at some densities, no longer moves all photos to other
+  cells in one frame. What is on screen keeps the list it was drawn from, and
+  only the density the grid lands on shows the new one. New engine calls:
+  `PinchMorph.keepShownList()` and `PinchMorph.showCurrentList()`.
+- With `centerFocalOnCommit` the pinched photo lands on the column that moves
+  the point under the fingers the least, as in iOS Photos. Before, the centre of
+  the photo decided, wherever in it the fingers were, and a photo pinched near
+  its edge could land on the farther of two columns.
+- Fix: dropped frames on a release and on its landing. The grid under the
+  overlay is laid out once, in the last tenth of the glide, and its tiles are
+  built a few a frame. Before, it was laid out on the release and again on the
+  landing, a screen of tiles in one frame each time. The scroll offset of the
+  landing is now set shortly before the glide ends.
 - Fix: a pinch that lands while the release glide is still running catches
   the grid in the pose it is in and carries on from there. Before, the grid
   jumped to the end of the glide first. Released without moving, it lands

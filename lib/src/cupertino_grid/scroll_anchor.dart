@@ -114,6 +114,8 @@ extension _ScrollAnchor on _CupertinoGridState {
       _indexByKey = {for (var i = 0; i < newKeys.length; i++) newKeys[i]: i};
     }
     _syncedKeys = newKeys;
+    final pinched = _stage == _PinchStage.tracking || _stage == _PinchStage.settling;
+    if (pinched && !appendOnly) _keepPinchedList(oldKeys);
     final provenAppend = appendOnly && widget.itemKey != null && newKeys.length > oldKeys.length;
     _appendedFrom = provenAppend ? oldKeys.length : -1;
     _appendedTo = provenAppend ? newKeys.length : -1;
@@ -124,7 +126,12 @@ extension _ScrollAnchor on _CupertinoGridState {
     // frame — the whole band paints a column off and snaps back (the
     // post-land blink). Re-resolve the focal + landing phase in-build;
     // the post-frame retarget only re-aims the settle glide's rest.
-    if (_morphActive) _syncFocalIndex();
+    if (_morphActive) {
+      _syncFocalIndex();
+      if (_stage == _PinchStage.settling) {
+        _morph.restScrolls[_settleTarget] = _morph.restScrollFor(_settleTarget);
+      }
+    }
     // First build: the grid lays the initial list out as-is.
     if (!_gridModel.attached) return;
 
@@ -197,7 +204,7 @@ extension _ScrollAnchor on _CupertinoGridState {
     // removal animation can read as meaningful there; they stagger in under
     // the teleported viewport and present as pop-in. Resolve everything at
     // final geometry for this commit.
-    final atomicSwap = suppressHold || !widget.holdScrollAnchor;
+    final atomicSwap = suppressHold || !widget.holdScrollAnchor || _heldGrid != null;
     widget.debugLog?.call(
       'grid:diff +${insertions.length} -${removals.length} '
       'instant=${instantRemovals.length}/${instantInsertions.length} '
@@ -262,6 +269,29 @@ extension _ScrollAnchor on _CupertinoGridState {
     if (_morphActive) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _retargetSettle());
     }
+  }
+
+  /// The list changed under a pinch: what is on screen stays drawn from the
+  /// old one ([keys]), and only the stop a release is gliding to takes the
+  /// new one. Both are drawn with the photos of the current list, found by
+  /// their keys; a photo that is gone gives its place to the one that stands
+  /// for it now, the header of the pile it folded into.
+  void _keepPinchedList(List<Object?> keys) {
+    final anchorOf = _itemAnchorKeyBefore;
+    _morph.keepShownList(
+      itemCount: keys.length,
+      landing: _stage == _PinchStage.settling ? _settleTarget : null,
+      now: (index) => _indexByKey[keys[index]] ?? (anchorOf == null ? -1 : _indexOfAnchor(anchorOf(index))),
+    );
+  }
+
+  /// The first item of the current list with the anchor [anchorKey], or -1.
+  int _indexOfAnchor(Object? anchorKey) {
+    if (!identical(_anchorsOf, _syncedKeys)) {
+      _anchorsOf = _syncedKeys;
+      _indexByAnchor = {for (var i = widget.itemCount - 1; i >= 0; i--) _anchorKeyOf(i): i};
+    }
+    return _indexByAnchor[anchorKey] ?? -1;
   }
 
   /// Scroll-space compensation for keyed children relocating. A keyed

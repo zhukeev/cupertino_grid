@@ -161,8 +161,11 @@ extension _FocalTop on PinchMorph {
     final coverTop = math.max(bandTop, clipTop);
     final coverBottom = math.min(
       bandBottom,
-      stops[startStop].rowTop(stops[startStop].rowCount(itemCount), origin) - startScroll,
+      stops[startStop].rowTop(stops[startStop].rowCount(_listOf(stops[startStop]).itemCount), origin) - startScroll,
     );
+
+    final rowsLarger = larger.rowCount(_listOf(larger).itemCount).toDouble();
+    final rowsDenser = denser.rowCount(_listOf(denser).itemCount).toDouble();
 
     // Content-extent surplus (`rows·stride − bandHeight`) at blend
     // position [s]: negative while the content can't cover the band.
@@ -175,19 +178,14 @@ extension _FocalTop on PinchMorph {
           math.exp(lerpDouble(math.log(larger.tileWidth), math.log(denser.tileWidth), s)!) *
               lerpDouble(larger.aspect, denser.aspect, reflowAt)! +
           spacing;
-      final rowsAt = lerpDouble(
-        larger.rowCount(itemCount).toDouble(),
-        denser.rowCount(itemCount).toDouble(),
-        reflowAt,
-      )!;
+      final rowsAt = lerpDouble(rowsLarger, rowsDenser, reflowAt)!;
       return rowsAt * strideAt - bandHeight;
     }
 
-    final startOverhang =
-        larger.rowCount(itemCount) * (larger.tileWidth * overscale * larger.aspect + spacing) - bandHeight;
-    final endOverhang = denser.rowCount(itemCount) * (denser.tileWidth * denser.aspect + spacing) - bandHeight;
+    final startOverhang = rowsLarger * (larger.tileWidth * overscale * larger.aspect + spacing) - bandHeight;
+    final endOverhang = rowsDenser * (denser.tileWidth * denser.aspect + spacing) - bandHeight;
     final double coverageBlend;
-    if (startOverhang < 0 && endOverhang < 0) {
+    if (!style.coversEnds || (startOverhang < 0 && endOverhang < 0)) {
       coverageBlend = 0;
     } else if (startOverhang >= 0 && endOverhang >= 0) {
       coverageBlend = 1;
@@ -218,8 +216,12 @@ extension _FocalTop on PinchMorph {
     // the blend engages (underfilled content or a disengaged handoff
     // keeps the pinch position; every placement would leave a hole
     // somewhere anyway).
-    final rowsAbove = lerpDouble(larger.rowOf(focalIndex).toDouble(), denser.rowOf(focalIndex).toDouble(), reflow)!;
-    final rowsTotal = lerpDouble(larger.rowCount(itemCount).toDouble(), denser.rowCount(itemCount).toDouble(), reflow)!;
+    final rowsAbove = lerpDouble(
+      larger.rowOf(_listOf(larger).focalIndex).toDouble(),
+      denser.rowOf(_listOf(denser).focalIndex).toDouble(),
+      reflow,
+    )!;
+    final rowsTotal = lerpDouble(rowsLarger, rowsDenser, reflow)!;
     var pushedTop = focalTop;
     if (coverageBlend > 0 && rowsTotal * strideY - bandHeight >= 0) {
       final contentTop = pushedTop - rowsAbove * strideY;
