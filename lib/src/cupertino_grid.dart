@@ -544,6 +544,10 @@ final class _CupertinoGridState extends State<CupertinoGrid> with TickerProvider
   double _pinchFromLevel = 0;
   double _pinchFromOverscale = 1;
 
+  /// The sparsest stop this pinch may reach, see [PinchMorphStyle.zoomInReach].
+  /// Negative when it may go on to pull the photo open.
+  int _zoomInLimit = -1;
+
   /// The stop a caught glide was heading to — a catch released without
   /// moving still lands there. Null for a pinch that began at rest.
   int? _caughtTarget;

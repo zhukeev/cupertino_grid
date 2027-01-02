@@ -52,7 +52,7 @@ enum PinchRelease {
 ///   [photoSwapStart], [photoSwapStartIn], [coversEnds], [coverageBlendSpan],
 ///   [rubberBand] — how the lattice slides and photos swap mid-gesture.
 /// - Band anchor: [bandAnchor] — which screen point the lattice scales about.
-/// - Release: [release], [settleSpring], [commitThreshold], [flickVelocity],
+/// - Release: [release], [zoomInReach], [settleSpring], [commitThreshold], [flickVelocity],
 ///   [flickStaleDuration], [releaseProjection] — how the settle lands and how flicks commit.
 /// - Edge squeezes: [minEdgeSqueeze], [edgeSqueezeGain], [edgeRefractory] —
 ///   the rubber-band a pinch at the densest stop gets.
@@ -73,6 +73,7 @@ final class PinchMorphStyle {
     this.photoSwapStart,
     this.photoSwapStartIn,
     this.release = PinchRelease.nearest,
+    this.zoomInReach,
     this.coversEnds = true,
     this.coverageBlendSpan = 0.45,
     this.levelSmoothing = 0.03,
@@ -101,6 +102,7 @@ final class PinchMorphStyle {
          photoSwapStartIn == null || (photoSwapStartIn > 0 && photoSwapStartIn < 1),
          'photoSwapStartIn is a share of an interval: 0 < x < 1',
        ),
+       assert(zoomInReach == null || zoomInReach > 0, 'zoomInReach is a number of stops: x > 0'),
        assert(coverageBlendSpan > 0, 'coverageBlendSpan divides into the blend: x > 0'),
        assert(levelSmoothing >= 0, 'levelSmoothing is a filter time constant: x >= 0'),
        assert(rubberBand >= 0, 'rubberBand is a damping factor: x >= 0'),
@@ -155,6 +157,18 @@ final class PinchMorphStyle {
 
   /// Which stop a release lands on. The default is [PinchRelease.nearest].
   final PinchRelease release;
+
+  /// How many stops one pinch may zoom in by, counted from the density it
+  /// began at. Null (the default) sets no limit.
+  ///
+  /// Further on the grid resists the fingers: its cells grow a little more,
+  /// and the release glides them back. Pulling the photo open past the last
+  /// stop ([CupertinoGrid.onOverscaleCommit]) counts as a stop, so with 2 a
+  /// pinch from two stops away ends at the largest tile and opens nothing.
+  ///
+  /// iOS Photos stops after 2: from 15 columns the widest spread ends at 3.
+  /// A zoom out has no limit there, nor here.
+  final int? zoomInReach;
 
   /// Whether the grid moves under the fingers to keep the space past the
   /// first and the last row off the screen. The default is true.

@@ -181,6 +181,29 @@ fingers last moved, held still or not, however short the way.
   back as soon as the fingers turn, not when they cross the start again. What
   the screen shows and where a release lands must not disagree.
 
+### Which photo a pinch holds
+
+The one under the middle of the two fingers at the start of the pinch, as in
+iOS Photos. The order of the fingers does not count: a hand never puts both
+down at once, and with a rule by the first finger two pinches at the same place
+kept different photos.
+
+### How far one pinch zooms in
+
+`zoomInReach` (opt-in, null by default) is the number of stops one pinch may
+zoom in by. iOS Photos stops after two: 15 columns end at 3, 31 at 5, 5 at 1,
+however wide the spread. Zooming out has no such limit there.
+
+- Past its last stop the level stays and the cells stretch (`_resistedStretch`):
+  one to one at first, then less and less, up to 0.36 of the next interval. The
+  photos do not change, and the release glides the cells back.
+- Pulling the photo open counts as a stop. With 2, a pinch from two stops away
+  ends at the largest tile and fires no `onOverscaleCommit`; one from the stop
+  before it, or from the largest tile, does.
+- A pinch that catches the glide has stops of its own, counted from the density
+  the release reported. A stretch it catches becomes a place on the ladder of
+  the same cell size, so the grid does not move at the catch.
+
 ### Catching the release glide
 
 Fingers that land while the glide runs (`_PinchStage.settling`) take the
@@ -370,6 +393,11 @@ into a peek. A release with `_rawOverscale >= overscaleCommitThreshold`
 (default 1.5) fires `onOverscaleCommit` and the grid still settles back
 to the largest stop.
 
+The stretch goes through the same low-pass as the level, and it counts from
+the moment the fingers pass the stop. When it waited for the smoothed level to
+arrive there, it came late and in one frame: 2.6 times at once in a pinch from
+three columns.
+
 The `OverscaleCommit` payload carries:
 
 - `index` — the pinched item re-resolved through item/anchor keys, so a
@@ -437,6 +465,7 @@ treat `rect` as "what was last on screen", not "the user's spread".
 - `test/quick_pinch_swap_test.dart` — the timed swap plays in full, and which
   tiles get a flow field.
 - `test/cupertino_grid_test.dart` — committed-grid keep-position landings,
+  the photo between two fingers, whichever is down first,
   position audits, mid-settle reshape rephasing, edge-pinch parked-margin
   coverage (`coverage floor never drags`), pending landing phase under
   controlled columns (`reduce-motion pinch holds`), fitting→scrollable
@@ -465,6 +494,8 @@ treat `rect` as "what was last on screen", not "the user's spread".
   unchanged geometry, no half-blended photos under held fingers.
 - `test/pinch_release_heading_test.dart` — `PinchRelease.heading` against the
   gestures made on iOS Photos, one row per finger path.
+- `test/pinch_zoom_in_reach_test.dart` — `zoomInReach`, the stretch past a stop
+  and a pinch that catches it; no frame outruns the fingers.
 - `test/catch_settle_test.dart` — a caught glide: identical frame at the catch,
   exact landings after it, both release outcomes in the widget.
 - `test/cupertino_grid_overlay_stack_test.dart` — overlay mount/paint paths

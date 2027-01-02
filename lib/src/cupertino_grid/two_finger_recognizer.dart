@@ -1,20 +1,10 @@
 part of '../cupertino_grid.dart';
 
-/// [ScaleStartDetails] carrying the engaged pointers' positions at the
-/// moment the pinch engaged — lets the widget resolve the intended focal
-/// tile per finger instead of trusting only their midpoint.
-final class _PinchStartDetails extends ScaleStartDetails {
-  _PinchStartDetails({required this.pointerPositions, super.focalPoint, super.localFocalPoint, super.pointerCount});
-
-  /// Global position of each engaged pointer (first-down first).
-  final List<Offset> pointerPositions;
-}
-
 /// Two-finger pinch recognizer: reports scale relative to the pointer span
 /// at gesture start and, unlike [ScaleGestureRecognizer], only engages once
 /// a second pointer lands — single-finger drags keep scrolling.
 final class _TwoFingerScaleGestureRecognizer extends OneSequenceGestureRecognizer {
-  ValueChanged<_PinchStartDetails>? onStart;
+  ValueChanged<ScaleStartDetails>? onStart;
   ValueChanged<ScaleUpdateDetails>? onUpdate;
   ValueChanged<ScaleEndDetails>? onEnd;
 
@@ -85,14 +75,7 @@ final class _TwoFingerScaleGestureRecognizer extends OneSequenceGestureRecognize
       _initialFocal = _focal;
       _tracker = VelocityTracker.withKind(event.kind);
       resolve(GestureDisposition.accepted); // cancels the pending scroll drag
-      onStart?.call(
-        _PinchStartDetails(
-          pointerCount: 2,
-          localFocalPoint: _initialFocal,
-          focalPoint: _initialFocal,
-          pointerPositions: [_a!, _b!],
-        ),
-      );
+      onStart?.call(ScaleStartDetails(pointerCount: 2, localFocalPoint: _initialFocal, focalPoint: _initialFocal));
     } else if (_active) {
       // Third+ fingers: claimed so the scroll view can't win their arena
       // and scroll mid-pinch — but they never join the pair, and their
@@ -122,12 +105,7 @@ final class _TwoFingerScaleGestureRecognizer extends OneSequenceGestureRecognize
         _tracker = VelocityTracker.withKind(event.kind);
         resolve(GestureDisposition.accepted);
         onStart?.call(
-          _PinchStartDetails(
-            pointerCount: 2,
-            localFocalPoint: event.localPosition + event.localPan,
-            focalPoint: focal,
-            pointerPositions: [focal],
-          ),
+          ScaleStartDetails(pointerCount: 2, localFocalPoint: event.localPosition + event.localPan, focalPoint: focal),
         );
       }
       _tracker?.addPosition(event.timeStamp, focal);

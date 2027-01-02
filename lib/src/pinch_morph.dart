@@ -335,6 +335,7 @@ final class PinchMorph extends ChangeNotifier {
     overscale = 1;
     pin = 1;
     _gestureLevel = level;
+    _gestureStretch = math.log(overscale);
     _settleGlide.reset();
     _clearCatch();
     _shownLists.clear();
@@ -433,6 +434,7 @@ final class PinchMorph extends ChangeNotifier {
     settleStop = indexOfColumns(oldStops[settleStop].columns);
     level = (indexOfColumns(oldStops[lower].columns) + progress).clamp(0, this.stops.length - 1).toDouble();
     _gestureLevel = level;
+    _gestureStretch = math.log(overscale);
     final start = this.stops[startStop];
     final shown = _listOf(start);
     _pinchStartFocalRect = start.tileRect(shown.focalIndex, origin, shown.itemCount).translate(0, -startScroll);
@@ -459,6 +461,7 @@ final class PinchMorph extends ChangeNotifier {
     _settleGlide.reset();
     pin = 1;
     _gestureLevel = level;
+    _gestureStretch = math.log(overscale);
     _catchLevel = level;
     // The header first: the band's clip, and through it the live vertical
     // pose measured below, follows it.
@@ -562,15 +565,23 @@ final class PinchMorph extends ChangeNotifier {
   /// and [reframe] so each pinch's filter starts where that pinch did.
   double _gestureLevel = 0;
 
+  /// The low-passed stretch of the same gesture, as a natural log.
+  double _gestureStretch = 0;
+
   /// Drives [level] through the gesture low-pass — see
   /// [PinchMorphStyle.levelSmoothing]. [dtSeconds] is the event-clock gap
   /// since the previous sample; `null` (the first sample of a pinch, or an
   /// event source without clocks) snaps straight to the raw level. The
   /// settle writes [set] directly — its spring already eases.
-  void trackLevel(double rawLevel, {double? dtSeconds}) {
+  ///
+  /// [rawOverscale] goes through the same filter: where the fingers pass the
+  /// last stop, the stretch has to take over exactly as fast as the level
+  /// arrives there.
+  void trackLevel(double rawLevel, {double rawOverscale = 1, double? dtSeconds}) {
     final k = dtSeconds == null || style.levelSmoothing <= 0 ? 1.0 : 1 - math.exp(-dtSeconds / style.levelSmoothing);
     _gestureLevel += (rawLevel - _gestureLevel) * k;
-    set(level: _gestureLevel);
+    _gestureStretch += (math.log(rawOverscale) - _gestureStretch) * k;
+    set(level: _gestureLevel, overscale: math.exp(_gestureStretch));
   }
 
   /// Updates the live pinch state — called by the widget on every gesture
@@ -728,11 +739,18 @@ final class PinchMorph extends ChangeNotifier {
     final (lowerStop, progress) = interval;
     final larger = stops[lowerStop];
     final denser = progress == 0 ? larger : stops[lowerStop + 1];
-    final cellWidth = progress == 0
-        ? larger.tileWidth * overscale
-        : math.exp(lerpDouble(math.log(larger.tileWidth), math.log(denser.tileWidth), progress)!);
+    final cellWidth = _cellWidth(larger, denser, progress);
     return _emittedFocalLeftX(cellWidth) + _focalPivotFrac * cellWidth;
   }
+
+  /// The width of a cell [progress] of the way from [larger] to [denser], with
+  /// the stretch past a stop on top. The stretch counts all along: the smoothed
+  /// level is still on its way to the stop when the fingers are past it.
+  double _cellWidth(MorphGridStop larger, MorphGridStop denser, double progress) =>
+      (progress == 0
+          ? larger.tileWidth
+          : math.exp(lerpDouble(math.log(larger.tileWidth), math.log(denser.tileWidth), progress)!)) *
+      overscale;
 
   /// Which screen edges the focal cell rests on at pinch start: (left
   /// bezel, right bezel). Both true only on the single-column stop,
@@ -880,9 +898,7 @@ final class PinchMorph extends ChangeNotifier {
     // interval's density jump.
     final reflowWindow = _reflowWindowFor(larger, denser);
     final reflow = _midpointRamp(progress, reflowWindow);
-    final cellWidth = progress == 0
-        ? larger.tileWidth * overscale
-        : math.exp(lerpDouble(math.log(larger.tileWidth), math.log(denser.tileWidth), progress)!);
+    final cellWidth = _cellWidth(larger, denser, progress);
     final cellHeight = cellWidth * lerpDouble(larger.aspect, denser.aspect, reflow)!;
     final strideX = cellWidth + spacing;
     final strideY = cellHeight + spacing;

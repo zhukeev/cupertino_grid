@@ -53,6 +53,15 @@
   built a few a frame. Before, it was laid out on the release and again on the
   landing, a screen of tiles in one frame each time. The scroll offset of the
   landing is now set shortly before the glide ends.
+- **Changed:** two fingers on two photos zoom the photo under the middle of
+  them, as in iOS Photos. Before, the photo of the finger that touched first was
+  kept, so two pinches at the same place could keep different photos.
+- `PinchMorphStyle.zoomInReach` (opt-in, default `null`): how many stops one
+  pinch may zoom in by. iOS Photos stops after 2. Further on the cells give a
+  little and glide back on the release. Pulling the photo open
+  (`onOverscaleCommit`) counts as a stop.
+- Fix: a pinch that went on past the largest tile showed the stretch late and
+  then all of it in one frame. It now grows with the fingers.
 - Fix: a pinch that lands while the release glide is still running catches
   the grid in the pose it is in and carries on from there. Before, the grid
   jumped to the end of the glide first. Released without moving, it lands
