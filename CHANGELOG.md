@@ -2,87 +2,28 @@
 
 ## 0.6.0
 
-No call site has to change. Two things differ without a setting: two fingers
-on two photos zoom the photo between them, and with `centerFocalOnCommit` the
-point under the fingers picks the column a photo lands on. Everything else is
-opt-in or a fix. The README has the settings that come closest to the zoom of
-iOS Photos, under "Tuning the feel".
+No call site has to change.
 
-### New: the zoom of iOS Photos
-
-- `PinchMorphStyle.release` (opt-in, default `PinchRelease.nearest`):
-  `PinchRelease.heading` lands a release on the next stop in the direction the
-  fingers last moved, however short the way, as iOS Photos does. Turning back
-  before lifting returns the grid and the photos to where they came from.
-- `PinchMorphStyle.zoomInReach` (opt-in, default `null`): how many stops one
-  pinch may zoom in by. iOS Photos stops after 2. Further on the cells give a
-  little and glide back on the release. Pulling the photo open
-  (`onOverscaleCommit`) counts as a stop.
-- `PinchMorphStyle.photoSwapDuration` (opt-in, default `Duration.zero`): the
-  photos of two densities change over on time, starting as the cells slide to
-  the other density, instead of following the fingers. A quick pinch still
-  shows the whole swap, and fingers held still no longer hold two photos half
-  blended. Cell sizes and positions follow the pinch; a small overshoot past
-  a density waits there until its photos have changed.
-- `PinchMorphStyle.photoSwapStart` and `photoSwapStartIn` (opt-in): how far
-  into an interval a timed photo swap begins, zooming out and zooming in. Left
-  out, it begins with the slide of the cells as before.
-- A timed photo swap longer than 300 ms speeds up once the fingers lift, so
-  that the landed grid never cuts it short.
-- `PinchMorphStyle.coversEnds` (opt-in, default `true`): with `false` the grid
-  no longer moves under the fingers to hide the space past the first or the
-  last row. A quick pinch near an end made it jump by about a row. The release
-  glides the empty space away, as in iOS Photos.
-
-### New: effects
-
-- `package:cupertino_grid/gpu_morph.dart`: `GpuToneSwapEffect`, a calmer
-  effect for photos that swap places. The content of one photo glides toward
-  what looks alike in the other while their colours meet. The movement is
-  averaged over about the size of a face, so a face or a horizon travels in
-  one piece and does not tear. Three texture reads per pixel, against about a
-  dozen in `GpuTileMorphEffect`, which stays as it was.
-- `GpuToneSwapEffect`: photos flow into each other from 16 columns to 5 as
-  well. The movement fields of a zoom in are computed before the photos begin
-  to change, nearest to the fingers first, so small tiles have theirs in time.
-- `TonedTileMorphEffect` and `TileTone`: a custom effect can ask for the
-  average colour and contrast of both photos of a swap. The grid measures all
-  photos of a swap together, in one small offscreen pass.
-
-### Changed
-
-- Two fingers on two photos zoom the photo under the middle of them, as in iOS
-  Photos. Before, the photo of the finger that touched first was kept, so two
-  pinches at the same place could keep different photos.
-- With `centerFocalOnCommit` the pinched photo lands on the column that moves
-  the point under the fingers the least, as in iOS Photos. Before, the centre of
-  the photo decided, wherever in it the fingers were, and a photo pinched near
-  its edge could land on the farther of two columns.
-
-### Fixed
-
-- A pinch that lands while the release glide is still running catches the grid
-  in the pose it is in and carries on from there. Before, the grid jumped to the
-  end of the glide first. Released without moving, it lands where it was already
-  heading. New engine call: `PinchMorph.catchSettle()`.
-- A pinch that went on past the largest tile showed the stretch late and then
-  all of it in one frame. It now grows with the fingers.
-- A list that changes during a pinch or on its release, such as piles of
-  look-alikes that open at some densities, no longer moves all photos to other
-  cells in one frame. What is on screen keeps the list it was drawn from, and
-  only the density the grid lands on shows the new one. New engine calls:
-  `PinchMorph.keepShownList()` and `PinchMorph.showCurrentList()`.
-- Dropped frames on a release and on its landing. The grid under the
-  overlay is laid out once, in the last tenth of the glide, and its tiles are
-  built a few a frame. Before, it was laid out on the release and again on the
-  landing, a screen of tiles in one frame each time. The scroll offset of the
-  landing is now set shortly before the glide ends.
-- Zooming out of a list that is shorter than the screen at the next stop
-  left extra rows above and below it until the pinch ended, and then they
-  vanished in one frame. The same happened in the inset after the last row of
-  any list, and the other way round on a zoom in.
-- A row that reaches the next screen only with the gap after it no longer
-  changes its photos.
+- The zoom of iOS Photos, opt-in through `PinchMorphStyle`. The README has the
+  values under "Tuning the feel".
+  - `release: PinchRelease.heading`: a release goes on the way the fingers moved.
+  - `zoomInReach`: how many stops one pinch may zoom in by.
+  - `photoSwapDuration`, `photoSwapStart`, `photoSwapStartIn`: photos change on
+    time, not with the fingers.
+  - `coversEnds: false`: the grid does not jump near the ends of the list.
+- `GpuToneSwapEffect`: photos glide into each other without tearing faces, for
+  fewer texture reads than `GpuTileMorphEffect`.
+- `TonedTileMorphEffect`: the average colour and contrast of both photos for
+  your own effect.
+- **Changed:** two fingers on two photos zoom the one between them, not the one
+  touched first.
+- **Changed:** with `centerFocalOnCommit` a photo lands on the column nearest to
+  the point under the fingers, not to its own centre.
+- Fix: dropped frames on a release and on its landing.
+- Fix: a pinch during the release glide carries on from there without a jump.
+- Fix: a list that changes during a pinch no longer moves photos to other cells.
+- Fix: pulling a photo open stretches it with the fingers, not all at once.
+- Fix: no extra rows past the ends of a list that is shorter than the screen.
 
 ## 0.5.0
 
