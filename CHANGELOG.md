@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+No call site has to change. Insertions and removals look different.
+
+- **Changed:** when an item leaves the list, the tiles after it glide to close
+  the gap, and when one arrives they glide to make room. They used to jump.
+- **Changed:** a removed item shrinks and fades with the picture it showed. It
+  used to be a blank tile. `removedItemBuilder` still replaces it.
+- **Changed:** `changeAnimationDuration` is 300 ms by default, not 180.
+- **Changed:** a change that cannot be seen on the screen has no animation.
+- A tile on its way out takes no touch, is not read out, and no `Hero` flies to
+  it or from it.
+
 ## 0.6.0
 
 No call site has to change.

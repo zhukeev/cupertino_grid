@@ -53,18 +53,10 @@ extension _ScrollAnchor on _CupertinoGridState {
       _pendingPhase = (forColumns, next);
       return;
     }
-    final delta = next - _phase;
-    if (delta == 0) return;
+    if (next == _phase) return;
     _phase = next;
-    // The slot count follows `_phase` by itself; only in-flight ghosts
-    // need to move with the holes appearing/collapsing at the head.
-    if (delta > 0) {
-      _gridModel.shiftForInsert(0, delta);
-    } else {
-      for (var i = 0; i < -delta; i++) {
-        _gridModel.shiftForRemove(0);
-      }
-    }
+    // The slot count follows `_phase` by itself, and tiles that were on their
+    // way settle with the next build.
     _gridModel.structureChanged();
   }
 
@@ -95,6 +87,7 @@ extension _ScrollAnchor on _CupertinoGridState {
     _syncedCount = widget.itemCount;
     _syncedVersion = version;
     final oldKeys = _syncedKeys;
+    final oldIndexByKey = _indexByKey;
     final newKeys = List<Object?>.generate(widget.itemCount, _keyOf, growable: false);
     // Pagination is the common resync: the old list survives as an
     // unchanged prefix. Detect it with plain equality and extend the
@@ -157,7 +150,6 @@ extension _ScrollAnchor on _CupertinoGridState {
     // leading edge that survives into the new list — before mutating.
     final scrollPosition = _scrollController.hasClients ? _scrollController.position : null;
     var anchorIndex = -1;
-    var lastRow = -1;
     var leadingIndex = -1;
     if (scrollPosition != null && scrollPosition.hasPixels && scrollPosition.hasContentDimensions) {
       final stop = _currentStop;
@@ -168,35 +160,11 @@ extension _ScrollAnchor on _CupertinoGridState {
         0,
         stop.rowAtY(scrollPosition.pixels, _gridOrigin).clamp(0, maxRow) * stop.columns - stop.phase,
       );
-      lastRow = stop.rowAtY(scrollPosition.pixels + scrollPosition.viewportDimension, _gridOrigin);
       for (var i = leadingIndex; i < oldKeys.length; i++) {
         if (_indexByKey.containsKey(oldKeys[i])) {
           anchorIndex = i;
           break;
         }
-      }
-    }
-    // Removals before the anchor collapse instantly even when they are
-    // still inside the window: an animating slot keeps displacing the
-    // anchor across the animation while the one-shot correction below
-    // assumes final geometry, and the residual drift reads as a jump.
-    // Removals strictly past the anchor never displace it, so only those
-    // keep animating — the fold is visible feedback where it happens.
-    final anchorNewIndex = anchorIndex >= 0 ? _indexByKey[oldKeys[anchorIndex]] : null;
-    final instantRemovals = <int>{};
-    for (final index in removals) {
-      if (anchorIndex < 0 || index < anchorIndex || _currentStop.rowOf(index) > lastRow) {
-        instantRemovals.add(index);
-      }
-    }
-    // Insertions obey the same rule: a slot animating open at-or-before the
-    // anchor pushes it down progressively over the animation, while the
-    // hold below already corrected to the final geometry — the anchor
-    // visibly drifts. Past the last visible row nothing can be seen either.
-    final instantInsertions = <int>{};
-    for (final index in insertions) {
-      if (anchorNewIndex == null || index <= anchorNewIndex || _currentStop.rowOf(index) > lastRow) {
-        instantInsertions.add(index);
       }
     }
     // While an external actor owns the position (a seek landing), the whole
@@ -205,70 +173,132 @@ extension _ScrollAnchor on _CupertinoGridState {
     // the teleported viewport and present as pop-in. Resolve everything at
     // final geometry for this commit.
     final atomicSwap = suppressHold || !widget.holdScrollAnchor || _heldGrid != null;
+    final stop = _currentStop;
+    final pixelsBefore = scrollPosition != null && scrollPosition.hasPixels ? scrollPosition.pixels : 0.0;
+    _holdLeadingRow(oldKeys, anchorIndex, suppressHold: suppressHold);
+
+    final pixelsAfter = scrollPosition != null && scrollPosition.hasPixels ? scrollPosition.pixels : 0.0;
+    _gridModel.followScroll(pixelsAfter - pixelsBefore);
+
+    bool isOnScreen(int index, double pixels, {double by = 0}) {
+      final top = stop.tileTop(index, _gridOrigin) - pixels;
+      return top + by < _viewportHeight && top + stop.tileHeight - by > 0;
+    }
+
+    // Only what can be seen animates, and the tiles glide only when it can be
+    // seen why: a list that changes off the screen moves them at once.
+    // Appends land below the viewport — animating a whole page is jank.
+    final isPureAppend = removals.isEmpty && insertions.first >= oldKeys.length;
+    final canAnimate = widget.changeAnimationDuration > Duration.zero && !atomicSwap && !_morphActive && !isPureAppend;
+    final leaving = <int>{
+      if (canAnimate)
+        for (final index in removals)
+          if (isOnScreen(index, pixelsBefore) && (insertions.isEmpty || index != oldKeys.length - 1)) index,
+    };
+    final arriving = <int>{
+      if (canAnimate)
+        for (final index in insertions)
+          // Items that land past the edge show a line of pixels at most, and
+          // the whole grid would glide for it.
+          if (isOnScreen(index, pixelsAfter, by: stop.tileHeight / 2)) index,
+    };
+    final change = leaving.isEmpty && arriving.isEmpty ? null : _gridModel.begin(widget.changeAnimationDuration, stop);
     widget.debugLog?.call(
       'grid:diff +${insertions.length} -${removals.length} '
-      'instant=${instantRemovals.length}/${instantInsertions.length} '
+      'animated=${leaving.length}/${arriving.length} '
       'atomic=$atomicSwap '
       'anchor=$anchorIndex lead=$leadingIndex '
-      'px=${scrollPosition?.pixels.toStringAsFixed(0) ?? '-'}',
+      'px=${pixelsBefore.toStringAsFixed(0)}',
     );
-    _holdLeadingRow(oldKeys, anchorIndex, suppressHold: suppressHold);
+    final glides = change == null
+        ? const <Object?, Offset>{}
+        : _glidesFor(oldKeys, oldIndexByKey, stop, pixelsBefore, pixelsAfter);
 
     // Removal positions are the doomed child's CURRENT slot — under a
     // mirrored layout that is not `index + phase` (runs flip inside their
     // rows). Process in descending slot order so each positional removal
     // leaves the lower slots it still points at untouched.
-    // Every animated change of this sync shares one controller per
-    // direction — the batch, not each item, is the animation unit.
-    final diffStop = _currentStop;
-    final animate = widget.changeAnimationDuration > Duration.zero;
-    AnimationController? ghostBatch;
     final removalOrder = [...removals]
-      ..sort((a, b) => diffStop.slotOf(b, oldKeys.length).compareTo(diffStop.slotOf(a, oldKeys.length)));
+      ..sort((a, b) => stop.slotOf(b, oldKeys.length).compareTo(stop.slotOf(a, oldKeys.length)));
     for (final index in removalOrder) {
-      final slot = diffStop.slotOf(index, oldKeys.length);
+      final slot = stop.slotOf(index, oldKeys.length);
       _gridModel.shiftForRemove(slot);
-      final isTailEviction = insertions.isNotEmpty && index == oldKeys.length - 1;
-      if (!animate || atomicSwap || isTailEviction || instantRemovals.contains(index)) continue;
-      // The removed item keeps its place as a ghost until the batch
-      // fades out, then collapses instantly.
-      ghostBatch ??= _gridModel.controller(widget.changeAnimationDuration, value: 1);
+      if (change == null || !leaving.contains(index)) continue;
+      final key = oldKeys[index];
+      final removedItemBuilder = widget.removedItemBuilder;
       _gridModel.addGhost(
-        slot,
-        (context, animation) =>
-            widget.removedItemBuilder?.call(context, index, animation) ??
-            FadeTransition(
-              opacity: animation,
-              child: ScaleTransition(scale: animation, child: const SizedBox.expand()),
-            ),
-        ghostBatch,
+        _Ghost(
+          key: key,
+          before: slot,
+          slot: slot,
+          shift: Offset(0, pixelsAfter - pixelsBefore) + _gridModel.glideOf(key),
+          change: change,
+          animation: change.leaving.drive(Tween<double>(begin: 0, end: _gridModel.incomingFor(key).value)),
+          builder: removedItemBuilder == null
+              ? null
+              : (context, animation) => removedItemBuilder(context, index, animation),
+        ),
       );
     }
-    // Appends land below the viewport — animating a whole page is jank.
-    final isPureAppend = removals.isEmpty && insertions.first >= oldKeys.length;
     // Insert positions are the item's slot in the FINAL list — the same
     // approximation `index + phase` made, generalised to the mirrored
     // mapping (the evolving child list is only slot-accurate for inserts
     // processed in ascending slot order).
     final insertionOrder = [...insertions]
-      ..sort((a, b) => diffStop.slotOf(a, newKeys.length).compareTo(diffStop.slotOf(b, newKeys.length)));
+      ..sort((a, b) => stop.slotOf(a, newKeys.length).compareTo(stop.slotOf(b, newKeys.length)));
     var modelLength = oldKeys.length - removals.length + _phase;
-    final fadeIns = <Object?>[];
     for (final index in insertionOrder) {
-      _gridModel.shiftForInsert(diffStop.slotOf(index, newKeys.length).clamp(0, modelLength));
+      _gridModel.shiftForInsert(stop.slotOf(index, newKeys.length).clamp(0, modelLength));
       modelLength++;
-      if (!animate || atomicSwap || isPureAppend || instantInsertions.contains(index)) continue;
-      fadeIns.add(newKeys[index]);
+      if (change != null && arriving.contains(index)) _gridModel.addIncoming(newKeys[index], change);
     }
-    if (ghostBatch != null) _gridModel.runGhosts(ghostBatch);
-    if (fadeIns.isNotEmpty) {
-      _gridModel.runIncoming(_gridModel.controller(widget.changeAnimationDuration), fadeIns);
-    }
+    _gridModel.dropGhostsOf(_indexByKey);
+    if (change != null) _gridModel.run(change, glides);
     _gridModel.structureChanged();
 
     if (_morphActive) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _retargetSettle());
     }
+  }
+
+  /// How far the tiles on the screen start from the place they have now, by
+  /// key: the tiles that are on it after the change, and those that were.
+  Map<Object?, Offset> _glidesFor(
+    List<Object?> oldKeys,
+    Map<Object?, int> oldIndexByKey,
+    MorphGridStop stop,
+    double pixelsBefore,
+    double pixelsAfter,
+  ) {
+    Iterable<int> onScreen(double pixels, int count) sync* {
+      final first = math.max(0, stop.rowAtY(pixels, _gridOrigin) * stop.columns - stop.phase);
+      final end = (stop.rowAtY(pixels + _viewportHeight, _gridOrigin) + 1) * stop.columns - stop.phase;
+      for (var i = first; i < math.min(end, count); i++) {
+        yield i;
+      }
+    }
+
+    final keys = {
+      for (final index in onScreen(pixelsAfter, _syncedKeys.length)) _syncedKeys[index],
+      for (final index in onScreen(pixelsBefore, oldKeys.length)) oldKeys[index],
+      ..._gridModel.glides.keys,
+    };
+    final isRtl = Directionality.maybeOf(context) == TextDirection.rtl;
+    final glides = <Object?, Offset>{};
+    for (final key in keys) {
+      final from = oldIndexByKey[key];
+      final to = _indexByKey[key];
+      if (from == null || to == null) continue;
+      final way =
+          stop.tileRect(from, -pixelsBefore, oldKeys.length).topLeft -
+          stop.tileRect(to, -pixelsAfter, _syncedKeys.length).topLeft;
+      final offset = Offset(isRtl ? -way.dx : way.dx, way.dy) + _gridModel.glideOf(key);
+      if (offset.distanceSquared < 0.25) continue;
+      // From no further than a screen away: a tile that comes from a thousand
+      // rows below would rush through the picture in a frame or two.
+      glides[key] = Offset(offset.dx, offset.dy.clamp(-_viewportHeight, _viewportHeight));
+    }
+    return glides;
   }
 
   /// The list changed under a pinch: what is on screen stays drawn from the
@@ -305,9 +335,9 @@ extension _ScrollAnchor on _CupertinoGridState {
   /// corrects by that item's row-top delta — inside the same build pass
   /// that issued the changes, before layout, so the shift never paints.
   ///
-  /// Every removal before the anchor resolves instantly (see
-  /// [_syncGrid]), so the layout's final geometry is already what this
-  /// one-shot correction computes — the anchor's row-top delta is exact.
+  /// The layout has its final geometry from the first frame of an animated
+  /// change on (see [_RenderGlidingSliverGrid]), so the anchor's row-top delta
+  /// that this one-shot correction computes is exact.
   ///
   /// Skipped while a morph owns the focal geometry and while parked at the
   /// leading edge itself (arriving items should visibly enter there).
