@@ -221,6 +221,12 @@ CupertinoGrid(
 )
 ```
 
+A removed item shrinks and fades with the picture it showed, while the tiles
+after it glide to close the gap. `removedItemBuilder` draws something else in
+its place. All of it takes `changeAnimationDuration`; `Duration.zero` changes
+the list at once. So does a change that happens off the screen, and a page that
+is appended.
+
 `itemAnchorKey` is the group identity used to re-resolve the pinched item when
 the cell list reshapes mid-gesture — members of a collapsible group should
 return the group's key.

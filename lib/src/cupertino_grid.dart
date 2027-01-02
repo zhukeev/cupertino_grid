@@ -121,7 +121,7 @@ final class CupertinoGrid extends StatefulWidget {
     this.itemAnchorKey,
     this.itemsVersion,
     this.removedItemBuilder,
-    this.changeAnimationDuration = const Duration(milliseconds: 180),
+    this.changeAnimationDuration = const Duration(milliseconds: 300),
     this.overlayItemBuilder,
     this.headerBuilder,
     this.leadingSlivers,
@@ -230,12 +230,15 @@ final class CupertinoGrid extends StatefulWidget {
   /// items apart by count and position.
   final Object? itemsVersion;
 
-  /// Renders a cell animating out after its item was removed; defaults to a
-  /// blank fading cell (the item is usually gone from the list already).
+  /// Renders a cell animating out after its item was removed, while the tiles
+  /// around glide over its place. By default the tile the item had shrinks and
+  /// fades away, with the picture it showed.
   final Widget Function(BuildContext context, int index, Animation<double> animation)? removedItemBuilder;
 
-  /// Duration of insert/remove cell animations. Pure page appends and
-  /// trailing evictions are always instant — animating a whole page is jank.
+  /// Duration of insert/remove animations: the cell that leaves or arrives, and
+  /// the tiles around it that close the gap or make room. Only a change on the
+  /// screen animates. Pure page appends and trailing evictions are always
+  /// instant — animating a whole page is jank.
   final Duration changeAnimationDuration;
 
   /// Renders overlay cells during the morph instead of [itemBuilder] —
