@@ -28,6 +28,9 @@ fingers stays under them — then the grid springs onto the nearest density.
   viewer.
 - **Stable item identity** — tiles keep their keys across stop crossings, so
   thumbnails never remount or reload mid-gesture.
+- **The zoom of iOS Photos, measured** — opt-in settings make a release go on
+  the way the fingers moved, limit how far one pinch zooms in, and change the
+  photos early; see [Tuning the feel](#tuning-the-feel-pinchmorphstyle).
 - **Full widget** — scrolling, two-finger recognition, morph overlay, section
   pills, pull-to-refresh, pagination and visibility callbacks included; or
   drive the pure-Dart `PinchMorph` engine yourself.
@@ -248,9 +251,10 @@ return the group's key.
 
 ## Tuning the feel: PinchMorphStyle
 
-Every behavioral constant lives in one immutable object; defaults match iOS
-Photos reference footage, so `const PinchMorphStyle()` is the factory feel.
-Invalid values assert at construction.
+Every behavioral constant lives in one immutable object, and
+`const PinchMorphStyle()` is the factory feel. For the zoom of today's iOS
+Photos take the settings below the table. Invalid values assert at
+construction.
 
 | Knob                        | Default   | What it moves                                             |
 | --------------------------- | --------- | --------------------------------------------------------- |
