@@ -5,7 +5,7 @@ part of '../cupertino_grid.dart';
 /// An extension so [_CupertinoGridState]'s build tree stays readable
 /// without widening the public surface.
 extension _GestureHandlers on _CupertinoGridState {
-  void _onScaleStart(_PinchStartDetails details) {
+  void _onScaleStart(ScaleStartDetails details) {
     final itemCount = widget.itemCount;
     if (itemCount == 0 || _stage == _PinchStage.tracking) return;
     // A pinch landing mid-settle/mid-fade must not be ignored — between
@@ -42,19 +42,9 @@ extension _GestureHandlers on _CupertinoGridState {
     int indexAtPoint(Offset local) => widget.reverse
         ? stops[start].indexAt(Offset(local.dx, scroll + _viewportHeight - local.dy), itemCount, origin)
         : stops[start].indexAt(local + Offset(0, scroll), itemCount, origin);
-    // Intent beats geometry: a finger's position pins the tile it covers
-    // (content tracks a dragged finger), so when both fingers cover the
-    // same tile it is unambiguously the target. When they straddle and
-    // the midpoint lands on a tile one of them covers, the FIRST touch
-    // decides — not whichever tile the noisy midpoint fell into. A
-    // midpoint landing on a tile neither finger covers means the fingers
-    // deliberately bracketed it, so midpoint semantics win there.
-    final perFinger = [for (final p in details.pointerPositions) indexAtPoint(_toLocal(p, p))];
-    final fingerTiles = perFinger.toSet();
-    final midIndex = indexAtPoint(focal);
-    final focalIndex = fingerTiles.length == 1
-        ? perFinger.first
-        : (fingerTiles.contains(midIndex) ? perFinger.first : midIndex);
+    // The photo under the middle of the two fingers, as in iOS Photos. Which
+    // finger touched first says nothing: no hand puts both down at once.
+    final focalIndex = indexAtPoint(focal);
     _focalAnchorKey = _anchorKeyOf(focalIndex);
     _focalItemKey = _keyOf(focalIndex);
     final rawFocalRect = stops[start].tileRect(focalIndex, origin, itemCount);
@@ -227,6 +217,19 @@ extension _GestureHandlers on _CupertinoGridState {
     return level.clamp(swapping.toDouble(), swapping + 1.0);
   }
 
+  /// How far the cells can be pulled past [PinchMorphStyle.zoomInReach], as a
+  /// share of the next interval. iOS Photos gives up to 0.42 of it. Kept short
+  /// of the middle, where the cells begin to slide to the next density.
+  static const _resistedReach = 0.36;
+
+  /// The stretch of the cells with the fingers [excess] past [limit], in log
+  /// tile width: as much as the fingers at first, then less and less.
+  double _resistedStretch(double excess, int limit) {
+    final next = math.max(limit, 1);
+    final room = (_morph.logTileWidth(next - 1) - _morph.logTileWidth(next)) * _resistedReach;
+    return math.exp(room * (1 - math.exp(-excess / room)));
+  }
+
   /// Resets the per-gesture samples to the pose the morph is in and hands
   /// the level to the fingers.
   void _startTracking() {
@@ -239,6 +242,9 @@ extension _GestureHandlers on _CupertinoGridState {
     _lastUpdateWall = 0;
     _heading = 0;
     _headingPeak = _pinchBaseLogTile;
+    final reach = widget.style.zoomInReach;
+    // A caught glide counts from the density its release reported.
+    _zoomInLimit = reach == null ? -1 : (_caughtTarget ?? _pinchFromLevel.round()) - reach;
     _stage = _PinchStage.tracking;
   }
 
@@ -250,6 +256,12 @@ extension _GestureHandlers on _CupertinoGridState {
     // Orphans the commit a just-finished spring may already have queued.
     _morphEpoch++;
     _caughtTarget = _settleTarget;
+    if (_morph.overscale > 1 && _settleTarget > 0) {
+      // Stretched past the limit of the pinch before. This one may go on from
+      // there, so the same size becomes a place on the ladder.
+      final width = _morph.logTileWidthAt(_morph.level) + math.log(_morph.overscale);
+      _morph.set(level: _morph.levelForLogTile(width).$1, overscale: 1);
+    }
     _morph.catchSettle();
     final overscale = _morph.overscale;
     final rubberBand = widget.style.rubberBand;
@@ -348,8 +360,18 @@ extension _GestureHandlers on _CupertinoGridState {
     // does not pan it.
     final raw = _pinchBaseLogTile + math.log(math.max(details.scale, 1e-3));
     var (level, overscale) = _morph.levelForLogTile(raw);
-    _rawOverscale = overscale;
+    final limit = _zoomInLimit;
+    final limited = limit >= 0 && raw > _morph.logTileWidth(limit);
+    if (limited) {
+      level = limit.toDouble();
+      overscale = _resistedStretch(raw - _morph.logTileWidth(limit), limit);
+    }
+    _rawOverscale = limited ? 1 : overscale;
     _trackHeading(raw);
+    final refractory = DateTime.now().isBefore(_refractoryUntil);
+    // Largest-tile end: the morph overscale already stretches cells, so the
+    // refractory gate only needs to hold it at 1.
+    if (overscale > 1 && refractory && _refractoryEdge == -1) overscale = 1;
     // Interleaved per-finger move events jitter the raw span by sub-pixel
     // amounts — invisible on the cell-size curve, but inside the reflow
     // window it lands on a ~15× slope and the lattice visibly lurches a
@@ -358,14 +380,11 @@ extension _GestureHandlers on _CupertinoGridState {
     final stamp = details.sourceTimeStamp?.inMicroseconds ?? 0;
     _morph.trackLevel(
       _heldForSwap(level),
+      rawOverscale: _reduceMotion ? 1 : overscale,
       dtSeconds: stamp != 0 && _lastUpdateStamp != 0 && stamp != _lastUpdateStamp
           ? (stamp - _lastUpdateStamp).abs() / Duration.microsecondsPerSecond
           : null,
     );
-    final refractory = DateTime.now().isBefore(_refractoryUntil);
-    // Largest-tile end: the morph overscale already stretches cells, so the
-    // refractory gate only needs to hold it at 1.
-    if (overscale > 1 && refractory && _refractoryEdge == -1) overscale = 1;
     // Densest end: resolve() clamps to the floor — the elastic feedback
     // rides on the scroll view transform instead of the morph overlay, so
     // an edge bounce never pays for overlay tiles or thumbnail fetches.
@@ -385,7 +404,6 @@ extension _GestureHandlers on _CupertinoGridState {
         ..stop()
         ..value = 1;
     }
-    _morph.set(overscale: _reduceMotion ? 1 : overscale);
     // Flick estimate for the release commit — event-clock deltas, so
     // dropped frames and paused fingers don't inflate the sample. Tracks
     // the RAW level: momentum intent, not the low-passed display.
@@ -512,7 +530,8 @@ extension _GestureHandlers on _CupertinoGridState {
     _settleFakeTime = WidgetsBinding.instance.runtimeType.toString().contains('TestWidgetsFlutterBinding');
     // A release while rubber-banded arms that edge's refractory window —
     // the next pinch within it meets a hard stop, not a second bounce.
-    if (_edgeSqueeze.value != 1 || _morph.overscale != 1) {
+    // The stretch at the limit of a pinch is no edge: the next one goes on.
+    if (_edgeSqueeze.value != 1 || (_morph.overscale != 1 && _rawOverscale > 1)) {
       _refractoryEdge = _edgeSqueeze.value != 1 ? 1 : -1;
       _refractoryUntil = DateTime.now().add(widget.style.edgeRefractory);
     }

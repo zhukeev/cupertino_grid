@@ -1433,50 +1433,55 @@ void main() {
     expect(tester.getRect(find.byKey(const ValueKey<Object?>('tile-9'))).top, greaterThan(after.bottom));
   });
 
-  testWidgets('straddled pinch resolves the first finger\'s tile, not the midpoint\'s', (tester) async {
-    // Finger 1 lands just inside tile 8's left edge, finger 2 lands deep
-    // in tile 7 — the midpoint sits inside 7, but the pinch must zoom the
-    // tile the FIRST touch claimed: the focal resolves per finger, and a
-    // straddle breaks toward the chronologically-first tile.
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: CupertinoGrid(
-            itemCount: 60,
-            columnCounts: const [1, 3, 5],
-            initialColumns: 5,
-            centerFocalOnCommit: true,
-            itemKey: (index) => 'item-$index',
-            itemBuilder: (context, index, targetSize) => ColoredBox(
-              key: ValueKey<Object?>('tile-$index'),
-              color: Colors.primaries[index % Colors.primaries.length],
+  for (final first in ['left', 'right']) {
+    testWidgets('fingers on two photos zoom the one between them, the $first finger down first', (tester) async {
+      // iOS Photos keeps the photo under the middle of the two fingers. A hand
+      // never puts both down at once, so the first one is down by chance.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CupertinoGrid(
+              itemCount: 60,
+              columnCounts: const [1, 3, 5],
+              initialColumns: 3,
+              centerFocalOnCommit: true,
+              itemKey: (index) => 'item-$index',
+              itemBuilder: (context, index, targetSize) => ColoredBox(
+                key: ValueKey<Object?>('tile-$index'),
+                color: Colors.primaries[index % Colors.primaries.length],
+              ),
             ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
 
-    final r8 = tester.getRect(find.byKey(const ValueKey<Object?>('tile-8')));
-    final r7 = tester.getRect(find.byKey(const ValueKey<Object?>('tile-7')));
+      final three = tester.getRect(find.byKey(const ValueKey<Object?>('tile-3')));
+      final four = tester.getRect(find.byKey(const ValueKey<Object?>('tile-4')));
+      final left = Offset(three.right - 20, three.center.dy);
+      final right = Offset(four.left + 120, four.center.dy);
+      final middle = (left + right) / 2;
+      expect(four.contains(middle), isTrue);
 
-    final f1 = await tester.createGesture();
-    final f2 = await tester.createGesture();
-    await f1.down(Offset(r8.left + 6, r8.center.dy));
-    await f2.down(r7.center);
-    await tester.pump();
-    // Spread apart — midpoint of the down positions is inside tile 7.
-    await f1.moveTo(Offset(r8.left + 36, r8.center.dy));
-    await f2.moveTo(Offset(r7.center.dx - 30, r7.center.dy));
-    await tester.pump();
-    await f1.up();
-    await f2.up();
-    await tester.pumpAndSettle();
+      final f1 = await tester.startGesture(first == 'left' ? left : right);
+      final f2 = await tester.startGesture(first == 'left' ? right : left);
+      await tester.pump();
+      for (final scale in [1.5, 2.2, 3.2]) {
+        final half = Offset((right.dx - left.dx) / 2 * scale, 0);
+        await f1.moveTo(first == 'left' ? middle - half : middle + half);
+        await f2.moveTo(first == 'left' ? middle + half : middle - half);
+        await tester.pump();
+      }
+      await f1.up();
+      await f2.up();
+      await tester.pumpAndSettle();
 
-    // Item 8 keeps its right-of-centre column — phase 0 lands it on the
-    // trailing edge of |6 7 8| — not the midpoint tile's centre landing.
-    expect(tester.getRect(find.byKey(const ValueKey<Object?>('tile-8'))).center.dx, closeTo(666, 30));
-  });
+      expect(find.byKey(const ValueKey<Object?>('tile-4')), findsOneWidget);
+      final kept = tester.getRect(find.byKey(const ValueKey<Object?>('tile-4')));
+      expect(kept.width, greaterThan(700));
+      expect(kept.contains(middle), isTrue);
+    });
+  }
 
   testWidgets('reversed grid renders item 0 at the bottom edge', (tester) async {
     final controller = ScrollController();

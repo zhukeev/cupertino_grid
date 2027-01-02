@@ -265,6 +265,7 @@ Invalid values assert at construction.
 | `rubberBand`                | `1.0`     | Overscale stretch response: 1 tracks the pinch exactly.   |
 | `bandAnchor`                | `centerScale` | `focalColumn` keeps the pinched photo under the fingers.  |
 | `release`                   | `nearest` | `heading` lands on the next stop the way the fingers go.  |
+| `zoomInReach`               | `null`    | How many stops one pinch may zoom in by; null = no limit. |
 | `settleSpring`              | see below | Release spring — critically damped, ~300 ms settle.       |
 | `commitThreshold`           | `0.18`    | Interval fraction a release must pass to carry on.        |
 | `flickVelocity`             | `2.0`     | Stops/sec at release for momentum to commit.              |
@@ -291,13 +292,14 @@ CupertinoGrid(
 ```
 
 The zoom of iOS Photos as measured frame by frame (iOS 26 and 27): a release
-goes on in the direction of the fingers, the photos begin to change early and
-on time, the grid does not move under the fingers to hide the end of the list,
-and the glide is softer.
+goes on in the direction of the fingers, one pinch zooms in by two densities at
+most, the photos begin to change early and on time, the grid does not move
+under the fingers to hide the end of the list, and the glide is softer.
 
 ```dart
 const PinchMorphStyle(
   release: PinchRelease.heading,
+  zoomInReach: 2,
   photoSwapDuration: Duration(milliseconds: 600),
   photoSwapStart: 0.1,
   photoSwapStartIn: 0.3,
